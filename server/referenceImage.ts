@@ -217,6 +217,7 @@ function extractImageFromHtml(html: string, baseUrl: string): string | null {
   return null;
 }
 
+/* [EBAY_DISABLED] Keeping eBay search HTML parser & sold search URL builder intact for easy re-enabling later:
 function extractFirstEbayItemFromSearchHtml(html: string): {
   imageUrl?: string;
   itemUrl?: string;
@@ -254,6 +255,27 @@ export function buildEbaySoldSearchUrl(
     : `${cleaned} disney pin`.trim();
   return `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(query.slice(0, 95))}&LH_Sold=1&LH_Complete=1`;
 }
+*/
+
+export function buildGoogleImageSearchUrl(
+  pinTitle: string,
+  seriesOrEdition?: string,
+  customQuery?: string
+): string {
+  const base = (customQuery || '').trim()
+    ? customQuery!.trim()
+    : [pinTitle, seriesOrEdition && !/unverified|unknown/i.test(seriesOrEdition) ? seriesOrEdition : '']
+        .filter(Boolean)
+        .join(' ');
+  const cleaned = base
+    .replace(/[^\w\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const query = /\bpin\b/i.test(cleaned)
+    ? cleaned
+    : `${cleaned} disney pin`.trim();
+  return `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(`${query.slice(0, 95)} -site:mercari.com`)}`;
+}
 
 async function verifyDirectImageUrl(rawUrl: string): Promise<string | null> {
   if (isLikelyLogoOrJunkImage(rawUrl)) return null;
@@ -282,12 +304,19 @@ export interface ResolvedReferenceImage {
   referenceImageUrl?: string;
   referenceImageSourceUrl?: string;
   referenceImageSourceTitle?: string;
-  ebaySearchUrl: string;
+  ebaySearchUrl?: string;
+}
+
+export interface GroundingImageCandidate {
+  imageUri: string;
+  sourceUri?: string;
+  title?: string;
+  domain?: string;
 }
 
 /**
- * Resolves a real visual reference photo (preferring eBay sold listings / PinPics)
- * for side-by-side comparison in the Pin Inspector.
+ * Resolves a real visual reference photo from Google Image Search grounding (fast-path)
+ * for side-by-side comparison in the Pin Inspector. Mercari is strictly excluded.
  */
 export async function resolveReferenceImage(params: {
   pinTitle: string;
@@ -295,37 +324,71 @@ export async function resolveReferenceImage(params: {
   modelImageUrl?: string;
   modelPageUrl?: string;
   ebaySearchQuery?: string;
+  groundingImages?: GroundingImageCandidate[];
   sources: GroundingSource[];
 }): Promise<ResolvedReferenceImage> {
+  const googleImagesUrl = buildGoogleImageSearchUrl(
+    params.pinTitle,
+    params.seriesOrEdition,
+    params.ebaySearchQuery
+  );
+  /* [EBAY_DISABLED]
   const ebaySearchUrl = buildEbaySoldSearchUrl(
     params.pinTitle,
     params.seriesOrEdition,
     params.ebaySearchQuery
   );
+  */
 
-  // 1. Verify direct image URL if Gemini observed one on the grounded listing
-  if (params.modelImageUrl && /^https:\/\//i.test(params.modelImageUrl.trim())) {
-    const verifiedImg = await verifyDirectImageUrl(params.modelImageUrl.trim());
-    if (verifiedImg) {
+  // 0. Fast-path: Use verified Google Image Search grounding chunk image immediately (0 extra HTTP hops)
+  if (Array.isArray(params.groundingImages) && params.groundingImages.length > 0) {
+    for (const gImg of params.groundingImages) {
+      const normalized = normalizeCandidateImageUrl(gImg.imageUri, gImg.sourceUri || 'https://www.google.com');
+      if (!normalized || /mercari\.com|\bmercari\b/i.test(`${normalized} ${gImg.sourceUri || ''} ${gImg.domain || ''} ${gImg.title || ''}`)) {
+        continue;
+      }
       const srcUrl =
-        params.modelPageUrl && /^https:\/\//i.test(params.modelPageUrl.trim())
-          ? params.modelPageUrl.trim()
-          : params.sources[0]?.uri || ebaySearchUrl;
+        gImg.sourceUri && /^https:\/\//i.test(gImg.sourceUri) && !/mercari\.com/i.test(gImg.sourceUri)
+          ? gImg.sourceUri
+          : params.sources[0]?.uri || googleImagesUrl;
       return {
-        referenceImageUrl: verifiedImg,
+        referenceImageUrl: normalized,
         referenceImageSourceUrl: srcUrl,
-        referenceImageSourceTitle: hostnameLabel(srcUrl, 'eBay / Web Match'),
-        ebaySearchUrl,
+        referenceImageSourceTitle: gImg.domain || hostnameLabel(srcUrl, 'Google Image Search'),
       };
     }
   }
 
-  // 2. Inspect top grounding source pages (following redirects to real eBay / PinPics pages)
+  // 1. Verify direct image URL if Gemini observed one on a non-Mercari result
+  if (
+    params.modelImageUrl &&
+    /^https:\/\//i.test(params.modelImageUrl.trim()) &&
+    !/mercari\.com|\bmercari\b/i.test(params.modelImageUrl)
+  ) {
+    const verifiedImg = await verifyDirectImageUrl(params.modelImageUrl.trim());
+    if (verifiedImg) {
+      const srcUrl =
+        params.modelPageUrl && /^https:\/\//i.test(params.modelPageUrl.trim()) && !/mercari\.com/i.test(params.modelPageUrl)
+          ? params.modelPageUrl.trim()
+          : params.sources[0]?.uri || googleImagesUrl;
+      return {
+        referenceImageUrl: verifiedImg,
+        referenceImageSourceUrl: srcUrl,
+        referenceImageSourceTitle: hostnameLabel(srcUrl, 'Google Image Search'),
+      };
+    }
+  }
+
+  // 2. Fast single-page check on the top grounding source (strict 1600ms timeout to keep valuation snappy)
   const candidatePages: Array<{ uri: string; title: string }> = [];
-  if (params.modelPageUrl && /^https:\/\//i.test(params.modelPageUrl.trim())) {
+  if (
+    params.modelPageUrl &&
+    /^https:\/\//i.test(params.modelPageUrl.trim()) &&
+    !/mercari\.com/i.test(params.modelPageUrl)
+  ) {
     candidatePages.push({
       uri: params.modelPageUrl.trim(),
-      title: hostnameLabel(params.modelPageUrl, 'Reference Listing'),
+      title: hostnameLabel(params.modelPageUrl, 'Reference Page'),
     });
   }
   for (const s of params.sources) {
@@ -335,8 +398,8 @@ export async function resolveReferenceImage(params: {
     }
   }
 
-  for (const page of candidatePages.slice(0, 3)) {
-    const fetched = await safeFetchWithRedirects(page.uri, { timeoutMs: 3200 });
+  for (const page of candidatePages.slice(0, 1)) {
+    const fetched = await safeFetchWithRedirects(page.uri, { timeoutMs: 1600 });
     if (!fetched || !fetched.response.ok) continue;
     if (/mercari\.com/i.test(fetched.finalUrl)) continue;
 
@@ -346,7 +409,6 @@ export async function resolveReferenceImage(params: {
         referenceImageUrl: fetched.finalUrl,
         referenceImageSourceUrl: fetched.finalUrl,
         referenceImageSourceTitle: hostnameLabel(fetched.finalUrl, page.title),
-        ebaySearchUrl,
       };
     }
     if (!ct.includes('text/html')) continue;
@@ -358,12 +420,11 @@ export async function resolveReferenceImage(params: {
         referenceImageUrl: imgUrl,
         referenceImageSourceUrl: fetched.finalUrl,
         referenceImageSourceTitle: hostnameLabel(fetched.finalUrl, page.title),
-        ebaySearchUrl,
       };
     }
   }
 
-  // 3. Fallback: inspect eBay completed/sold search page for the matched pin's top sold photo
+  /* [EBAY_DISABLED] Step 3 eBay completed/sold HTML scrape commented out while using Google Image Search:
   const ebayFetch = await safeFetchWithRedirects(ebaySearchUrl, { timeoutMs: 3200 });
   if (ebayFetch && ebayFetch.response.ok) {
     const ct = (ebayFetch.response.headers.get('content-type') || '').toLowerCase();
@@ -380,8 +441,12 @@ export async function resolveReferenceImage(params: {
       }
     }
   }
+  */
 
-  return { ebaySearchUrl };
+  return {
+    referenceImageSourceUrl: googleImagesUrl,
+    referenceImageSourceTitle: 'Google Images',
+  };
 }
 
 /**

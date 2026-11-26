@@ -14,7 +14,10 @@ import {
   type VerifyCandidateInput,
 } from '../src/shared/contracts.ts';
 import { buildCompositeCacheKey } from './pinCache.ts';
-import { resolveReferenceImage } from './referenceImage.ts';
+import {
+  resolveReferenceImage,
+  type GroundingImageCandidate,
+} from './referenceImage.ts';
 
 let cachedClient: GoogleGenAI | null = null;
 
@@ -163,6 +166,7 @@ const SERVER_MODELS: Array<{ model: string; supportsThinkingLevel: boolean }> = 
 let stickyServerModel: string | null = null;
 const modelCooldownUntil = new Map<string, number>();
 let searchGroundingCooldownUntil = 0;
+let imageSearchToolSupported = true;
 
 function isModelCoolingDown(model: string): boolean {
   const until = modelCooldownUntil.get(model);
@@ -174,16 +178,24 @@ function isModelCoolingDown(model: string): boolean {
   return true;
 }
 
+function buildGoogleSearchTool(useImageSearch: boolean) {
+  return useImageSearch
+    ? [{ googleSearch: { searchTypes: { imageSearch: {}, webSearch: {} } } }]
+    : [{ googleSearch: {} }];
+}
+
 /**
  * Executes a Gemini generateContent request across the full capability-ordered model ladder
  * (gemini-4-hydrogen -> gemini-2.5-flash -> gemini-2.5-flash-preview-09-2025 -> gemini-3.1-flash-lite -> gemini-2.5-flash-lite).
- * Tracks per-model cooldowns on hard quota exhaustion so subsequent pins skip exhausted models immediately.
+ * Tracks per-model cooldowns on hard quota exhaustion and gracefully falls back from imageSearch searchTypes on HTTP 400.
  */
 async function generateWithResilience(
   buildRequest: (
     model: string,
-    useFallback: boolean
-  ) => Parameters<GoogleGenAI['models']['generateContent']>[0]
+    useFallback: boolean,
+    useImageSearch: boolean
+  ) => Parameters<GoogleGenAI['models']['generateContent']>[0],
+  options: { usesImageSearch?: boolean } = {}
 ): Promise<{ response: GenerateContentResponse; modelUsed: string }> {
   const ai = getAiClient();
 
@@ -207,13 +219,16 @@ async function generateWithResilience(
       if (attempt === 1) {
         const delayMs =
           extractRetryDelayMs(getStatusAndMessage(lastErr).rawMessage) ??
-          900 + Math.floor(Math.random() * 350);
+          750 + Math.floor(Math.random() * 250);
         await sleep(delayMs);
       }
 
+      const tryImgSearch =
+        Boolean(options.usesImageSearch) && !useFallback && imageSearchToolSupported;
+
       try {
         const response = await ai.models.generateContent(
-          buildRequest(model, useFallback)
+          buildRequest(model, useFallback, tryImgSearch)
         );
         stickyServerModel = model;
         modelCooldownUntil.delete(model);
@@ -222,25 +237,47 @@ async function generateWithResilience(
         lastErr = err;
         const { status, codeText } = getStatusAndMessage(err);
 
+        // If Google Image Search searchTypes triggered HTTP 400 on this endpoint, immediately retry SAME model with plain googleSearch
+        if (status === 400 && tryImgSearch) {
+          imageSearchToolSupported = false;
+          try {
+            const retryRes = await ai.models.generateContent(
+              buildRequest(model, useFallback, false)
+            );
+            stickyServerModel = model;
+            modelCooldownUntil.delete(model);
+            return { response: retryRes, modelUsed: model };
+          } catch (retryErr) {
+            lastErr = retryErr;
+          }
+        }
+
+        const retryInfo = getStatusAndMessage(lastErr);
+
         // Immediately skip to next model on 400/401/403/404 (unsupported model/config)
-        if (status === 400 || status === 401 || status === 403 || status === 404) {
+        if (
+          retryInfo.status === 400 ||
+          retryInfo.status === 401 ||
+          retryInfo.status === 403 ||
+          retryInfo.status === 404
+        ) {
           modelCooldownUntil.set(model, Date.now() + 300_000);
           if (stickyServerModel === model) stickyServerModel = null;
           break;
         }
 
         // On hard plan/daily quota exhaustion (no retryDelay), cool down this model & move to next quota bucket immediately
-        if (isHardPlanQuotaError(err)) {
+        if (isHardPlanQuotaError(lastErr)) {
           modelCooldownUntil.set(model, Date.now() + 60_000);
           if (stickyServerModel === model) stickyServerModel = null;
           console.info(
-            `[GeminiResilience] ${model} quota exhausted (${codeText ?? status}); switching to next model.`
+            `[GeminiResilience] ${model} quota exhausted (${codeText ?? retryInfo.status}); switching to next model.`
           );
           break;
         }
 
         // Transient 429 (RPM with retryDelay) or 503: retry once then fail over to next model
-        if (isRetryableError(err)) {
+        if (isRetryableError(lastErr)) {
           if (attempt === 1) {
             modelCooldownUntil.set(model, Date.now() + 20_000);
             if (stickyServerModel === model) stickyServerModel = null;
@@ -250,8 +287,8 @@ async function generateWithResilience(
 
         // Non-retryable error
         throw new GeminiResilienceError(
-          formatFriendlyGeminiError(err),
-          isQuotaError(err)
+          formatFriendlyGeminiError(lastErr),
+          isQuotaError(lastErr)
         );
       }
     }
@@ -418,20 +455,14 @@ export async function triageBoardPhoto(
   const start = Date.now();
 
   const prompt = [
-    'Locate EVERY SINGLE individual collectible lapel/enamel pin visible in this image (cork board, cast board, lanyard, fabric cloth, or loose arrangement).',
-    'Scan systematically ROW BY ROW from top-left to bottom-right so you do NOT miss any pin — including small pins, dark pins, corner/edge pins, pins on side flaps, or closely clustered pins.',
-    'For EACH pin:',
-    '1. Output a TIGHT bounding box [ymin, xmin, ymax, xmax] normalized 0-1000 around just that single pin (exclude neighboring pins and empty board space).',
-    '2. Describe its 5 visual identity slots strictly from what is visible in the pixels: character, subject, seriesOrMaker (e.g. Loungefly, WDI, DSSH, Disney Parks, Hidden Mickey, Hidden Disney, Mystery Pack, or Unknown), editionTier, and distinctiveCue (shape, text, banner, mechanism, color accent, all-silver chaser finish).',
-    '3. List any physical rarityCues observed from: le_text, limited_edition, pin_on_pin, hinged, spinner, slider, jumbo, loungefly, wdi_dec, dssh, cast_exclusive, 3d_sculpted, stained_glass, chaser, super_chaser.',
-    '4. CHASER & SUPER CHASER DETECTION (CRITICAL): Set chaserStatus to "super_chaser", "chaser", or "none".',
-    '   - "super_chaser": Official Disney Parks Hidden Disney / Hidden Mickey Super Chaser pins (e.g. wave finale Super Chasers such as Disneyland D / Ear Hat / Castle / Character Super Chasers, often distinct gold, iridescent, or ultra-rare series capstones).',
-    '   - "chaser": Official Chaser variants (e.g. Hidden Mickey / Hidden Disney monochromatic silver/all-metal uncolored chasers, silver silhouette chasers, mystery box chasers, or pins marked Chaser).',
-    '   - ALWAYS classify chasers and super chasers even if they look small or modestly priced.',
-    '5. HIGH-RECALL PRIORITY RANKING (NO CAP — do NOT limit to 6 pins): Assign scanPriority (1, 2, or 3) to EVERY pin so all pins can be verified in best-first order:',
-    '   - scanPriority=1: Highest potential value OR any Chaser/Super Chaser, Limited Edition/Release, Loungefly/BoxLunch/WDI/DSSH/Fantasy crest, pin-on-pin/3D/spinner/hinged/stained glass, jumbo, retro/anniversary, Haunted Mansion, villains, Stitch, Figment, Star Wars, or distinctive character showcase.',
-    '   - scanPriority=2: Medium potential — mystery pack pins, Hidden Disney / Hidden Mickey colored pins, resort/attraction/snack/ear hat pins, or any pin whose exact edition cannot be ruled out from a board view.',
-    '   - scanPriority=3: Plain generic open-edition icons, basic letters/symbols, or obvious mass-produced non-Disney starter pins.',
+    'Locate EVERY SINGLE individual collectible enamel/lapel pin visible in this image (cork board, cast board, lanyard, fabric display, or loose spread).',
+    'Scan ROW BY ROW from top-left to bottom-right without missing small, dark, edge, or clustered pins.',
+    'Keep every text field ULTRA-CONCISE (1-3 words per slot, 2-4 words for triageReason) for fast response:',
+    '1. box2d: TIGHT [ymin, xmin, ymax, xmax] (0-1000) around just that single pin.',
+    '2. identitySlots (1-3 words each): character, subject, seriesOrMaker, editionTier (open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown), distinctiveCue.',
+    '3. rarityCues: zero or more tags from [le_text, limited_edition, pin_on_pin, hinged, spinner, slider, jumbo, loungefly, wdi_dec, dssh, cast_exclusive, 3d_sculpted, stained_glass, chaser, super_chaser].',
+    '4. chaserStatus: "super_chaser" (Hidden Disney/Mickey wave finale Super Chaser), "chaser" (silver/monochromatic Hidden Mickey/Disney or mystery chaser), or "none". Always detect chasers even if low-priced.',
+    '5. scanPriority (NO 6-pin cap — rank every pin): 1=Chaser/Super Chaser/LE/LR/Loungefly/WDI/DSSH/3D/hinged/spinner/jumbo/villains/Stitch/Figment/Haunted Mansion/Star Wars; 2=mystery/Hidden Disney/snack/ear hat/uncertain; 3=plain open-edition/generic.',
   ].join('\n');
 
   const { response, modelUsed } = await generateWithResilience((model, useFallback) => ({
@@ -448,7 +479,7 @@ export async function triageBoardPhoto(
       ],
     },
     config: {
-      ...(useFallback ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }),
+      ...(useFallback ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -613,6 +644,7 @@ function isMercariSource(uri: string, title?: string): boolean {
   return /mercari\.com|\bmercari\b/i.test(`${uri} ${title || ''}`);
 }
 
+/* [EBAY_DISABLED] Keeping lookback date helper intact for easy re-enabling later:
 function getLookbackDateRange(days: number): {
   lookbackDays: number;
   todayIso: string;
@@ -627,6 +659,7 @@ function getLookbackDateRange(days: number): {
     cutoffIso: cutoff.toISOString().slice(0, 10),
   };
 }
+*/
 
 function extractGroundingSources(response: unknown): GroundingSource[] {
   const r = response as {
@@ -634,29 +667,72 @@ function extractGroundingSources(response: unknown): GroundingSource[] {
       groundingMetadata?: {
         groundingChunks?: Array<{
           web?: { uri?: string; title?: string };
+          image?: { imageUri?: string; sourceUri?: string; title?: string; domain?: string };
         }>;
       };
     }>;
   };
   const chunks = r?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
   const seen = new Set<string>();
+  const sources: GroundingSource[] = [];
+  /* [EBAY_DISABLED] eBay-first source bucketing commented out while using Google Image Search:
   const ebaySources: GroundingSource[] = [];
   const otherSources: GroundingSource[] = [];
+  */
   for (const chunk of chunks) {
-    const uri = chunk?.web?.uri;
-    const title = chunk?.web?.title || 'Market Source';
+    const uri = chunk?.image?.sourceUri || chunk?.web?.uri;
+    const title = chunk?.image?.title || chunk?.image?.domain || chunk?.web?.title || 'Google Image Match';
     if (!uri || seen.has(uri)) continue;
-    // Never include Mercari as a pricing reference
+    // Never include Mercari as a pricing or visual reference
     if (isMercariSource(uri, title)) continue;
     seen.add(uri);
+    sources.push({ title, uri });
+    /* [EBAY_DISABLED]
     const entry = { title, uri };
     if (/ebay\./i.test(uri) || /\bebay\b/i.test(title)) {
       ebaySources.push(entry);
     } else {
       otherSources.push(entry);
     }
+    */
   }
-  return [...ebaySources, ...otherSources].slice(0, 6);
+  return sources.slice(0, 6);
+}
+
+function extractGroundingImages(response: unknown): GroundingImageCandidate[] {
+  const r = response as {
+    candidates?: Array<{
+      groundingMetadata?: {
+        groundingChunks?: Array<{
+          image?: {
+            imageUri?: string;
+            sourceUri?: string;
+            title?: string;
+            domain?: string;
+          };
+        }>;
+      };
+    }>;
+  };
+  const chunks = r?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const seen = new Set<string>();
+  const images: GroundingImageCandidate[] = [];
+  for (const chunk of chunks) {
+    const img = chunk?.image;
+    const imageUri = img?.imageUri?.trim();
+    if (!imageUri || seen.has(imageUri)) continue;
+    if (isMercariSource(`${imageUri} ${img?.sourceUri || ''} ${img?.domain || ''}`, img?.title)) {
+      continue;
+    }
+    seen.add(imageUri);
+    images.push({
+      imageUri,
+      sourceUri: img?.sourceUri,
+      title: img?.title,
+      domain: img?.domain,
+    });
+  }
+  return images;
 }
 
 function normalizePriceNumber(val: unknown, fallback: number): number {
@@ -739,7 +815,8 @@ function buildValuationFromRecord(params: {
   const nowIso = new Date().toISOString();
   const summaryBase = String(
     parsed.pricingSummary ||
-      `Estimated from eBay sold sales over the last ${ebayLookbackDays} days.`
+      // [EBAY_DISABLED] `Estimated from eBay sold sales over the last ${ebayLookbackDays} days.`
+      'Estimated from Google Image Search visual matches (Mercari excluded).'
   ).trim();
 
   const valuation: PinValuation = {
@@ -820,8 +897,8 @@ const SINGLE_VALUATION_SCHEMA = {
 };
 
 /**
- * STAGE 2 & DEEP RE-QUERY: High-resolution crop visual identification + live eBay sold Google Search pricing
- * + real reference listing image resolution for side-by-side visual comparison.
+ * STAGE 2 & DEEP RE-QUERY: High-resolution crop visual identification + Google Image Search pricing
+ * (Mercari strictly excluded; eBay-specific lookup prompts commented out intact for later re-enabling).
  */
 export async function verifyPinCropWithGrounding(params: {
   cropBase64: string;
@@ -836,9 +913,12 @@ export async function verifyPinCropWithGrounding(params: {
   ebayLookbackDays?: number;
 }): Promise<{ valuation: PinValuation; updatedSlots: IdentitySlots }> {
   const isDeep = Boolean(params.isDeepRequery);
+  const lookbackDays = clampEbayLookbackDays(params.ebayLookbackDays ?? 90);
+  /* [EBAY_DISABLED]
   const { lookbackDays, todayIso, cutoffIso } = getLookbackDateRange(
     params.ebayLookbackDays ?? 90
   );
+  */
 
   const hintLines: string[] = [];
   if (isDeep) {
@@ -846,10 +926,9 @@ export async function verifyPinCropWithGrounding(params: {
     hintLines.push(
       'BLIND VISUAL RE-IDENTIFICATION REQUIRED:',
       rejected
-        ? `- The user REJECTED or doubted the previous identification ("${rejected}"). DO NOT reuse or anchor on "${rejected}" unless every tiny visual detail in this high-res crop strictly proves it.`
+        ? `- The user REJECTED the previous match ("${rejected}"). DO NOT reuse "${rejected}" unless every pixel detail strictly proves it.`
         : '- Perform a completely fresh visual identification from scratch.',
-      '- FIRST, examine EVERY fine detail in this high-resolution crop: look closely inside ears, eyes, face, chest, hands, feet, small icons/hearts/apples/characters, borders, colors, and any printed text or logos.',
-      '- THEN search Google/eBay/PinPics using those exact observed visual details to find the TRUE pin before estimating eBay sold value.'
+      '- Inspect tiny artwork inside ears, face, chest, hands, feet, emblems, colors, and text, then run Google Image Search to match the true pin.'
     );
     if (params.userHint?.trim()) {
       hintLines.push(`- USER CLUE: "${params.userHint.trim()}". Prioritize this clue alongside the pixels.`);
@@ -857,8 +936,7 @@ export async function verifyPinCropWithGrounding(params: {
   } else {
     hintLines.push(
       'INDEPENDENT HIGH-RES CROP INSPECTION:',
-      '- Inspect EVERY small visual detail in this zoomed crop from scratch (faces/artwork inside ears, motifs on chest/feet, exact colors, logos, text) BEFORE searching eBay/PinPics.',
-      '- Do NOT blindly trust the rough board-level scan—override it whenever the close-up pixels show different artwork or a different series.'
+      '- Inspect micro-details in this zoomed crop (ear art, chest/feet motifs, colors, text) BEFORE running Google Image Search. Override coarse board guesses whenever pixels differ.'
     );
     if (params.userHint?.trim()) {
       hintLines.push(`- USER CLUE: "${params.userHint.trim()}".`);
@@ -869,45 +947,43 @@ export async function verifyPinCropWithGrounding(params: {
     [
       'You are an expert Disneyland collectible enamel pin appraiser.',
       withSearch
+        ? 'Analyze this high-resolution zoomed pin crop and use Google Image Search (and web search) to visually match the exact pin and determine its collector identity and realistic USD market value range.'
+        : 'Analyze this high-resolution zoomed pin crop from the pixels and estimate a realistic conservative USD market value range based on Disney pin collector tiers.',
+      /* [EBAY_DISABLED] Original eBay sold-listing prompt lines preserved intact:
+      withSearch
         ? `Analyze this high-resolution zoomed pin crop carefully and use Google Search to identify the exact pin and look up REAL eBay completed/sold listings from the last ${lookbackDays} days (${cutoffIso} to ${todayIso}).`
         : `Analyze this high-resolution zoomed pin crop carefully from the pixels and estimate a realistic conservative eBay sold price range (as if looking at the last ${lookbackDays} days of eBay completed sales) based on Disney pin collector tiers (Open Edition / Hidden Mickey vs Loungefly / Mystery vs Limited Release / Limited Edition / WDI / DSSH).`,
-      ...hintLines,
-      'CRITICAL PRICING, REFERENCE IMAGE & CHASER RULES:',
       `- PRICING SOURCE: Use ONLY eBay completed/sold sales from the last ${lookbackDays} days (${cutoffIso} through ${todayIso}). DO NOT use Mercari, Mercari listings, or Mercari prices under any circumstances. Ignore inflated unsold Buy It Now asking prices.`,
-      '- You may use PinPics or Disney pin databases strictly to confirm exact pin identity/series/chaser status, never Mercari for pricing.',
-      '- CHASER / SUPER CHASER IDENTIFICATION: Set chaserStatus="super_chaser" if this is an official Disney Parks Hidden Disney / Hidden Mickey Super Chaser (e.g. wave finale Super Chaser), "chaser" if it is a Chaser variant (e.g. monochromatic silver/all-metal Hidden Mickey / Hidden Disney chaser or mystery set chaser), or "none" otherwise. ALWAYS identify chasers and super chasers even if their recent eBay sold value is low.',
-      '- Distinguish Limited Edition (LE), Limited Release (LR), Loungefly, WDI/DSSH, and Vintage pins from common Open Edition or Hidden Mickey pins.',
-      '- If the pin looks like a non-Disney generic/custom enamel pin or common open-edition pin, price it conservatively ($3-$12).',
-      '- Evaluate counterfeit ("scrapper") risk: Hidden Mickey / Cast Lanyard pins and older popular Park icons frequently have scrappers on Disneyland cast boards. If scrapperRisk is "elevated" or "high", provide 3 concise 5-second physical back/front inspection tips.',
+      */
+      ...hintLines,
+      'CRITICAL RULES:',
+      '- PRICING SOURCE (NO MERCARI): Use Google Image Search visual matches and collector/marketplace pricing (PinPics, WorthPoint, Disney Pin Forum, Poshmark, Whatnot, collector stores, etc.). STRICTLY NEVER use Mercari (mercari.com), Mercari prices, or Mercari images under any circumstances. Exclude Mercari results completely and ignore inflated outlier asking prices.',
+      '- CHASER / SUPER CHASER: Set chaserStatus="super_chaser" (Hidden Disney/Mickey wave finale Super Chaser), "chaser" (monochromatic silver/all-metal Hidden Mickey/Disney chaser or mystery chaser), or "none" even if market value is low.',
+      '- Price common Open Edition / generic / non-Disney enamel pins conservatively ($3-$12).',
+      '- Set scrapperRisk ("low"|"elevated"|"high"). Return scrapperCheckTips=[] when "low", or up to 3 brief tips when "elevated"/"high".',
       withSearch
-        ? `- Set confidence="high" ONLY if you clearly identify the exact pin matching EVERY visual detail AND find consistent eBay sold comps within the last ${lookbackDays} days. Otherwise use "medium" or "low".`
-        : '- Since live web search is unavailable for this request, set confidence="medium" (or "low" if uncertain) and note in pricingSummary that this is a visual collector estimate.',
+        ? '- Set confidence="high" ONLY when the Google Image Search visual match confirms the exact pin and consistent non-Mercari pricing; otherwise "medium" or "low".'
+        : '- Live web search is unavailable; set confidence="medium" or "low" and note this is a visual estimate.',
       '',
       ...(withSearch
         ? [
-            'Respond ONLY with a single ```json code block matching this exact structure:',
+            'Respond ONLY with one concise ```json code block:',
             '```json',
             '{',
             '  "pinTitle": "Exact pin name",',
-            '  "seriesOrEdition": "e.g. Hidden Disney 2025 Super Chaser or Vinylmation Park 2",',
+            '  "seriesOrEdition": "Series / Edition / Year",',
             '  "chaserStatus": "none | chaser | super_chaser",',
-            '  "identitySlots": {',
-            '    "character": "main character or none",',
-            '    "subject": "core design motif",',
-            '    "seriesOrMaker": "specific maker or series",',
-            '    "editionTier": "open | hidden_mickey | mystery | limited_release | limited_edition | cast_exclusive | unknown",',
-            '    "distinctiveCue": "unique micro-details seen in the pixels (ear artwork, emblems, colors, text)"',
-            '  },',
+            '  "identitySlots": {"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":"key pixel details"},',
             '  "estimatedLowUsd": 12,',
             '  "estimatedMedianUsd": 18,',
             '  "estimatedHighUsd": 25,',
             '  "confidence": "high | medium | low",',
             '  "scrapperRisk": "low | elevated | high",',
-            '  "scrapperCheckTips": ["Tip 1", "Tip 2", "Tip 3"],',
-            `  "pricingSummary": "1-2 concise sentences summarizing eBay sold comps from the last ${lookbackDays} days and why this match/tier applies.",`,
-            '  "referenceImageUrl": "Direct https:// image URL of the matched pin from the eBay or PinPics listing if observed in search results, otherwise empty string (NEVER guess or invent a URL)",',
-            '  "referencePageUrl": "Direct https:// URL of the primary eBay sold listing or PinPics page used to match/price this pin, otherwise empty string",',
-            '  "ebaySearchQuery": "Concise 4-8 word eBay search query for this exact pin"',
+            '  "scrapperCheckTips": [],',
+            '  "pricingSummary": "1 concise sentence on Google Image Search visual match and non-Mercari market value.",',
+            '  "referenceImageUrl": "Direct non-Mercari https:// image URL of the matched pin if observed in Google Image Search, else empty string (NEVER invent a URL)",',
+            '  "referencePageUrl": "Direct non-Mercari https:// source page URL if observed, else empty string",',
+            '  "ebaySearchQuery": "Concise 4-7 word search query for this exact pin"',
             '}',
             '```',
           ]
@@ -918,6 +994,7 @@ export async function verifyPinCropWithGrounding(params: {
   let pricingMode: PricingMode = 'live_search';
   const skipSearchForCooldown =
     !isDeep && Date.now() < searchGroundingCooldownUntil;
+  const stage2Thinking = isDeep ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW;
 
   const runVisionFallback = async () => {
     const res = await generateWithResilience((model, useFallback) => ({
@@ -938,7 +1015,7 @@ export async function verifyPinCropWithGrounding(params: {
           ? {}
           : {
               thinkingConfig: {
-                thinkingLevel: isDeep ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+                thinkingLevel: stage2Thinking,
               },
             }),
         responseMimeType: 'application/json',
@@ -953,36 +1030,39 @@ export async function verifyPinCropWithGrounding(params: {
     response = await runVisionFallback();
   } else {
     try {
-      const res = await generateWithResilience((model, useFallback) => ({
-        model,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: params.mimeType || 'image/jpeg',
-                data: params.cropBase64,
-              },
-            },
-            { text: buildPrompt(true) },
-          ],
-        },
-        config: {
-          ...(useFallback
-            ? {}
-            : {
-                thinkingConfig: {
-                  thinkingLevel: isDeep ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+      const res = await generateWithResilience(
+        (model, useFallback, useImageSearch) => ({
+          model,
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: params.mimeType || 'image/jpeg',
+                  data: params.cropBase64,
                 },
-              }),
-          tools: [{ googleSearch: {} }],
-        },
-      }));
+              },
+              { text: buildPrompt(true) },
+            ],
+          },
+          config: {
+            ...(useFallback
+              ? {}
+              : {
+                  thinkingConfig: {
+                    thinkingLevel: stage2Thinking,
+                  },
+                }),
+            tools: buildGoogleSearchTool(useImageSearch),
+          },
+        }),
+        { usesImageSearch: true }
+      );
       response = res.response;
     } catch (err) {
       if (err instanceof GeminiResilienceError && err.isQuota) {
         searchGroundingCooldownUntil = Date.now() + 60_000;
         console.info(
-          '[verifyPinCropWithGrounding] Google Search grounding reached quota; switching to Vision Appraisal mode for 60s.'
+          '[verifyPinCropWithGrounding] Google Image Search grounding reached quota; switching to Vision Appraisal mode for 60s.'
         );
         pricingMode = 'vision_estimate';
         response = await runVisionFallback();
@@ -1010,6 +1090,8 @@ export async function verifyPinCropWithGrounding(params: {
 
   const sources =
     pricingMode === 'live_search' ? extractGroundingSources(response) : [];
+  const groundingImages =
+    pricingMode === 'live_search' ? extractGroundingImages(response) : [];
 
   const built = buildValuationFromRecord({
     parsed,
@@ -1028,6 +1110,7 @@ export async function verifyPinCropWithGrounding(params: {
     modelImageUrl: typeof parsed.referenceImageUrl === 'string' ? parsed.referenceImageUrl : undefined,
     modelPageUrl: typeof parsed.referencePageUrl === 'string' ? parsed.referencePageUrl : undefined,
     ebaySearchQuery: typeof parsed.ebaySearchQuery === 'string' ? parsed.ebaySearchQuery : undefined,
+    groundingImages,
     sources,
   });
 
@@ -1054,7 +1137,10 @@ export async function verifyPinBatchWithGrounding(
   >();
   if (candidates.length === 0) return results;
 
+  const lookbackDays = clampEbayLookbackDays(ebayLookbackDays);
+  /* [EBAY_DISABLED]
   const { lookbackDays, todayIso, cutoffIso } = getLookbackDateRange(ebayLookbackDays);
+  */
 
   if (candidates.length === 1) {
     const c = candidates[0];
@@ -1080,7 +1166,7 @@ export async function verifyPinBatchWithGrounding(
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[i];
       parts.push({
-        text: `PIN #${i + 1} (pinId="${c.pinId}"): Inspect this high-resolution zoomed crop independently from scratch (look closely at tiny artwork inside ears, face, emblems, feet, colors, and text; do NOT blindly accept coarse board guesses). Observed physical cues=[${(c.rarityCues || []).join(', ')}].`,
+        text: `PIN #${i + 1} (pinId="${c.pinId}"): Inspect micro-details in this zoomed crop independently (ear art, emblems, feet, colors, text). Observed cues=[${(c.rarityCues || []).join(', ')}].`,
       });
       parts.push({
         inlineData: {
@@ -1094,16 +1180,22 @@ export async function verifyPinBatchWithGrounding(
       text: [
         `You are an expert Disneyland collectible enamel pin appraiser evaluating these ${candidates.length} high-resolution zoomed pin crops.`,
         withSearch
+          ? 'For each crop, examine micro-details first, then use Google Image Search to visually match the exact pin and estimate realistic USD market value (Mercari strictly excluded).'
+          : 'Estimate a realistic conservative USD market value range for each pin from its pixels and collector edition cues.',
+        /* [EBAY_DISABLED]
+        withSearch
           ? `For each crop, examine every micro-detail in the pixels first, then use Google Search to verify exact pin identity and check REAL eBay completed/sold sales from the last ${lookbackDays} days (${cutoffIso} to ${todayIso}).`
           : `Estimate a realistic conservative eBay sold price range (last ${lookbackDays} days) for each pin from its high-res pixels and Disney collector edition cues.`,
-        'RULES:',
         `- PRICING SOURCE: Use ONLY eBay completed/sold listings from the last ${lookbackDays} days (${cutoffIso} to ${todayIso}). NEVER use Mercari for pricing. Ignore inflated unsold asking prices.`,
-        '- CHASER / SUPER CHASER: Explicitly set chaserStatus="super_chaser" (Hidden Disney/Mickey Super Chaser), "chaser" (silver/monochromatic Hidden Mickey/Disney chaser or mystery chaser), or "none" for every pin, even if sold prices are modest or below $15.',
+        */
+        'RULES:',
+        '- PRICING SOURCE (NO MERCARI): Use Google Image Search matches and non-Mercari collector/marketplace data. NEVER use Mercari (mercari.com) for pricing or images.',
+        '- CHASER / SUPER CHASER: Explicitly set chaserStatus="super_chaser", "chaser", or "none" for every pin, even if market value is modest or below $15.',
         '- Return one entry per pinId in the `valuations` array.',
-        '- Evaluate scrapper risk ("low", "elevated", or "high") and provide up to 3 short inspection tips when elevated/high.',
+        '- Set scrapperRisk ("low"|"elevated"|"high"); return scrapperCheckTips=[] when "low".',
         withSearch
-          ? `- Set confidence="high" ONLY when the exact pin matching every visual detail and consistent eBay sold comps from the last ${lookbackDays} days are verified.`
-          : '- Live web search is unavailable on this key; set confidence="medium" or "low" and note in pricingSummary that this is a visual estimate.',
+          ? '- Set confidence="high" ONLY when the exact visual match and consistent non-Mercari pricing are verified.'
+          : '- Live web search is unavailable; set confidence="medium" or "low" and note this is a visual estimate.',
         ...(withSearch
           ? [
               '',
@@ -1122,11 +1214,11 @@ export async function verifyPinBatchWithGrounding(
               '      "estimatedHighUsd": 22,',
               '      "confidence": "high | medium | low",',
               '      "scrapperRisk": "low | elevated | high",',
-              '      "scrapperCheckTips": ["Tip 1", "Tip 2"],',
-              `      "pricingSummary": "1 concise sentence on eBay last-${lookbackDays}d sold comps and chaser/tier status.",`,
-              '      "referenceImageUrl": "Direct https:// image URL of the matched pin from eBay or PinPics if observed, else empty string",',
-              '      "referencePageUrl": "Direct https:// URL of the eBay sold listing or PinPics page used, else empty string",',
-              '      "ebaySearchQuery": "Concise 4-8 word eBay search query for this exact pin"',
+              '      "scrapperCheckTips": [],',
+              '      "pricingSummary": "1 concise sentence on Google Image Search match and non-Mercari market value.",',
+              '      "referenceImageUrl": "Direct non-Mercari https:// image URL if observed, else empty string",',
+              '      "referencePageUrl": "Direct non-Mercari https:// source page URL if observed, else empty string",',
+              '      "ebaySearchQuery": "Concise 4-7 word search query for this exact pin"',
               '    }',
               '  ]',
               '}',
@@ -1143,21 +1235,24 @@ export async function verifyPinBatchWithGrounding(
   let pricingMode: PricingMode = 'live_search';
 
   try {
-    const res = await generateWithResilience((model, useFallback) => ({
-      model,
-      contents: { parts: buildParts(true) },
-      config: {
-        ...(useFallback
-          ? {}
-          : { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }),
-        tools: [{ googleSearch: {} }],
-      },
-    }));
+    const res = await generateWithResilience(
+      (model, useFallback, useImageSearch) => ({
+        model,
+        contents: { parts: buildParts(true) },
+        config: {
+          ...(useFallback
+            ? {}
+            : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+          tools: buildGoogleSearchTool(useImageSearch),
+        },
+      }),
+      { usesImageSearch: true }
+    );
     response = res.response;
   } catch (err) {
     if (err instanceof GeminiResilienceError && err.isQuota) {
       console.warn(
-        '[verifyPinBatchWithGrounding] Google Search grounding hit 429 quota; falling back to batched Gemini Vision Appraisal mode.'
+        '[verifyPinBatchWithGrounding] Google Image Search grounding hit 429 quota; falling back to batched Gemini Vision Appraisal mode.'
       );
       pricingMode = 'vision_estimate';
       const res = await generateWithResilience((model, useFallback) => ({
@@ -1166,7 +1261,7 @@ export async function verifyPinBatchWithGrounding(
         config: {
           ...(useFallback
             ? {}
-            : { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }),
+            : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1210,6 +1305,8 @@ export async function verifyPinBatchWithGrounding(
     : [];
   const batchSources =
     pricingMode === 'live_search' ? extractGroundingSources(response) : [];
+  const batchImages =
+    pricingMode === 'live_search' ? extractGroundingImages(response) : [];
 
   const candById = new Map(candidates.map((c) => [c.pinId, c]));
   const builtEntries: Array<{
@@ -1251,6 +1348,7 @@ export async function verifyPinBatchWithGrounding(
           typeof rec.referencePageUrl === 'string' ? rec.referencePageUrl : undefined,
         ebaySearchQuery:
           typeof rec.ebaySearchQuery === 'string' ? rec.ebaySearchQuery : undefined,
+        groundingImages: batchImages,
         sources: batchSources,
       });
       built.valuation.referenceImageUrl = resolvedImg.referenceImageUrl;
@@ -1271,13 +1369,13 @@ export async function runWithConcurrency<T>(
   let nextIdx = 0;
   async function worker(workerIndex: number) {
     if (workerIndex > 0) {
-      await sleep(220 * workerIndex);
+      await sleep(100 * workerIndex);
     }
     while (nextIdx < tasks.length) {
       const idx = nextIdx++;
       await tasks[idx]();
       if (nextIdx < tasks.length) {
-        await sleep(180);
+        await sleep(80);
       }
     }
   }

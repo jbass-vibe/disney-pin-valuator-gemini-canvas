@@ -68,7 +68,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
           Tap any pin on the photo
         </p>
         <p className="mt-1.5 max-w-xs text-sm text-[var(--muted-foreground)]">
-          Inspect zoomed pin details, compare against the matched eBay listing photo, check scrapper tips, or re-query any value you doubt.
+          Inspect zoomed pin details, compare against the matched Google Image Search photo, check scrapper tips, or re-query any value you doubt.
         </p>
       </div>
     );
@@ -77,7 +77,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
   const tier = computePinTier(pin, settings);
   const chaserStatus = getPinChaserStatus(pin);
   const val = pin.valuation;
-  const lookbackDays = val?.ebayLookbackDays ?? settings.ebayLookbackDays;
+  // [EBAY_DISABLED] const lookbackDays = val?.ebayLookbackDays ?? settings.ebayLookbackDays;
   const isBusy =
     pin.verificationStatus === 'verifying' ||
     pin.verificationStatus === 'requerying';
@@ -111,16 +111,18 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
 
   const displayCrop = cropPreviewUrl || pin.cropDataUrl;
   const matchQuery = `${val?.pinTitle || pin.visualLabel} disney pin`.trim();
+  /* [EBAY_DISABLED]
   const ebayPhotosUrl =
     val?.ebaySearchUrl ||
     `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(matchQuery)}&LH_Sold=1&LH_Complete=1`;
-  const googlePhotosUrl = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(matchQuery)}`;
+  */
+  const googlePhotosUrl = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(`${matchQuery} -site:mercari.com`)}`;
   const proxiedRefUrl =
     val?.referenceImageUrl && /^https:\/\//i.test(val.referenceImageUrl)
       ? `/api/reference-image?url=${encodeURIComponent(val.referenceImageUrl)}`
       : null;
-  const refTargetUrl = val?.referenceImageSourceUrl || ebayPhotosUrl;
-  const refSourceLabel = val?.referenceImageSourceTitle || 'eBay / Web Match';
+  const refTargetUrl = val?.referenceImageSourceUrl || googlePhotosUrl;
+  const refSourceLabel = val?.referenceImageSourceTitle || 'Google Image Search';
 
   const content = (
     <div className="flex flex-col gap-4">
@@ -175,11 +177,11 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
                 <span>
                   {val.fromCache
                     ? val.ageDays === 0
-                      ? `Cached today (${lookbackDays}d eBay)`
-                      : `Cached ${val.ageDays}d ago (${lookbackDays}d eBay)`
+                      ? 'Cached today (Google Images)'
+                      : `Cached ${val.ageDays}d ago (Google Images)`
                     : val.pricingMode === 'vision_estimate'
                       ? 'Vision Estimate'
-                      : `eBay sold (${lookbackDays}d)`}
+                      : 'Google Image Search'}
                 </span>
               </>
             )}
@@ -204,6 +206,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
               Visual Match Comparison
             </span>
             <div className="flex items-center gap-2.5 text-[11px] font-medium">
+              {/* [EBAY_DISABLED]
               <a
                 href={ebayPhotosUrl}
                 target="_blank"
@@ -214,11 +217,12 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
                 <ExternalLink className="h-3 w-3" />
               </a>
               <span className="text-[var(--border)]" aria-hidden="true">|</span>
+              */}
               <a
                 href={googlePhotosUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:underline whitespace-nowrap"
+                className="inline-flex items-center gap-1 text-[var(--primary)] hover:underline whitespace-nowrap"
               >
                 Google Images
                 <ExternalLink className="h-3 w-3" />
@@ -246,7 +250,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
               </div>
             </div>
 
-            {/* Right: Reference Listing Photo from eBay / Web */}
+            {/* Right: Reference Match Photo from Google Image Search */}
             <div className="flex flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
               {proxiedRefUrl && !refImgFailed ? (
                 <a
@@ -254,7 +258,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="group relative aspect-square w-full bg-white flex items-center justify-center overflow-hidden"
-                  title="Open matched listing"
+                  title="Open matched source"
                 >
                   <img
                     src={proxiedRefUrl}
@@ -268,15 +272,15 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
                 <div className="aspect-square w-full bg-[var(--surface-muted)]/70 flex flex-col items-center justify-center gap-2 p-3 text-center">
                   <Search className="h-5 w-5 text-[var(--muted-foreground)]" />
                   <span className="text-[11px] leading-snug text-[var(--muted-foreground)]">
-                    Listing photo unavailable inline
+                    Compare visually on Google Images
                   </span>
                   <a
-                    href={ebayPhotosUrl}
+                    href={googlePhotosUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 text-[11px] font-semibold text-white hover:bg-blue-800 transition-colors whitespace-nowrap"
                   >
-                    View eBay Sold
+                    Google Images
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 </div>
@@ -288,7 +292,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
                 className="flex items-center justify-between gap-1 border-t border-[var(--border)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--primary)] hover:underline"
               >
                 <span className="truncate">
-                  {proxiedRefUrl && !refImgFailed ? refSourceLabel : 'eBay Sold Search'}
+                  {proxiedRefUrl && !refImgFailed ? refSourceLabel : 'Google Images'}
                 </span>
                 <ExternalLink className="h-3 w-3 shrink-0" />
               </a>
@@ -319,7 +323,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
             <span className="font-bold">{chaserLabel} Identified</span>
             <span className="block text-[11px] opacity-85">
               {val && val.estimatedMedianUsd < settings.goodMinUsd
-                ? `Flagged automatically even though eBay sold comps are below your $${settings.goodMinUsd} threshold.`
+                ? `Flagged automatically even though estimated value is below your $${settings.goodMinUsd} threshold.`
                 : 'Special chaser variant highlighted automatically on the board overlay.'}
             </span>
           </div>
@@ -333,11 +337,11 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
           <div>
             <p className="text-sm font-semibold text-[var(--foreground)]">
               {pin.verificationStatus === 'requerying'
-                ? `Re-querying eBay sold sales (last ${settings.ebayLookbackDays}d)...`
-                : `Checking eBay sold sales (last ${settings.ebayLookbackDays}d)...`}
+                ? 'Re-querying via Google Image Search...'
+                : 'Matching via Google Image Search...'}
             </p>
             <p className="text-xs text-[var(--muted-foreground)]">
-              Inspecting full-resolution pin crop against completed eBay listings
+              Inspecting full-resolution pin crop visually (Mercari excluded)
             </p>
           </div>
         </div>
@@ -353,7 +357,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <span className="text-xs font-medium text-[var(--muted-foreground)]">
-                eBay Sold Est. ({lookbackDays}d)
+                Google Image Est.
               </span>
               <div className="font-mono-tabular text-2xl font-bold text-[var(--foreground)]">
                 ${Math.round(val.estimatedMedianUsd)}
@@ -361,7 +365,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
             </div>
             <div className="text-right">
               <span className="text-xs font-medium text-[var(--muted-foreground)]">
-                eBay Sold Range
+                Market Range
               </span>
               <div className="font-mono-tabular text-sm font-semibold text-[var(--foreground)]">
                 ${Math.round(val.estimatedLowUsd)} – ${Math.round(val.estimatedHighUsd)}
@@ -373,13 +377,13 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
           </p>
           {val.pricingMode === 'vision_estimate' && (
             <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900">
-              Live Google Search grounding hit this key&apos;s quota limit, so this range is a Gemini Vision appraisal (not cached). Use a billing-enabled key in Settings &gt; Secrets for live eBay sold links.
+              Live Google Image Search hit this key&apos;s quota limit, so this range is a Gemini Vision appraisal (not cached).
             </p>
           )}
         </div>
       ) : (
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]/60 p-3.5 text-xs text-[var(--muted-foreground)]">
-          Triaged as standard/common ({pin.triageReason || 'no high-value cues'}). Tap Verify Price Live below to check eBay sold sales from the last {settings.ebayLookbackDays} days.
+          Triaged as standard/common ({pin.triageReason || 'no high-value cues'}). Tap Verify Price Live below to match via Google Image Search (Mercari excluded).
         </div>
       )}
 

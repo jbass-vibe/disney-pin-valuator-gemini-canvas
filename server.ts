@@ -214,8 +214,8 @@ async function startServer() {
       }
     });
 
-    // Sequential pacing on shared server key prevents RPM spikes across multi-pin boards
-    await runWithConcurrency(tasks, 1);
+    // Concurrency 2 with quota circuit breaker balances fast board valuation with API limits
+    await runWithConcurrency(tasks, 2);
 
     sendEvent('done', {
       totalVerified,

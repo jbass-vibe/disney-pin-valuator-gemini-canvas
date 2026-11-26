@@ -180,10 +180,10 @@
 /* Gemini Canvas 1P runtime proxy pattern: leave empty inside gemini.google.com Canvas */
 const apiKey = "";
 
-const BUNDLE_VERSION = "pinscout-canvas-1.5.1";
+const BUNDLE_VERSION = "pinscout-canvas-1.6.0";
 const SETTINGS_KEY = "pinscout_canvas_settings_v1";
 const HISTORY_KEY = "pinscout_canvas_history_v1";
-const CACHE_KEY = "pinscout_canvas_price_cache_v3";
+const CACHE_KEY = "pinscout_canvas_price_cache_v4";
 const LOG_KEY = "pinscout_canvas_diag_logs_v1";
 const MAX_LOGS = 220;
 const BOOT_TS = Date.now();
@@ -450,7 +450,8 @@ function lookupCache(slots, cues, forceRefresh) {
   const baseKey = buildCompositeKey(slots);
   if (!baseKey) return { hit: false, reason: "unspecific_key" };
   const days = clampLookback(state.settings.ebayLookbackDays);
-  const key = `${baseKey}|ebay_${days}d`;
+  // [EBAY_DISABLED] const key = `${baseKey}|ebay_${days}d`;
+  const key = `${baseKey}|gimg_v1`;
   const map = loadCacheMap();
   const rec = map[key];
   if (!rec) return { hit: false, reason: "miss" };
@@ -465,7 +466,8 @@ function lookupCache(slots, cues, forceRefresh) {
 function saveCache(slots, val) {
   const baseKey = buildCompositeKey(slots);
   const days = clampLookback(val.ebayLookbackDays ?? state.settings.ebayLookbackDays);
-  const key = baseKey ? `${baseKey}|ebay_${days}d` : null;
+  // [EBAY_DISABLED] const key = baseKey ? `${baseKey}|ebay_${days}d` : null;
+  const key = baseKey ? `${baseKey}|gimg_v1` : null;
   if (!key || val.confidence !== "high" || val.pricingMode === "vision_estimate" || !val.sources?.length || val.estimatedMedianUsd <= 0) {
     logEvent("info", "cache", "save_skipped", { hasKey: Boolean(key), confidence: val.confidence, sources: val.sources?.length || 0, mode: val.pricingMode });
     return { ...val, compositeKey: key, ebayLookbackDays: days };
@@ -489,6 +491,7 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 let stickyCanvasModel = null;
 const modelCooldownUntil = new Map();
 let searchCooldownUntil = 0;
+let imageSearchToolSupported = true;
 // Ordered strictly most capable to least capable (starting with Gemini 4 Hydrogen down to Flash Lite)
 const CANVAS_MODELS = [
   { model: "gemini-4-hydrogen", supportsThinkingLevel: true },
@@ -505,7 +508,13 @@ function isModelCoolingDown(name) {
   return true;
 }
 
-async function callGemini(bodyBuilder, opName = "generate") {
+function buildSearchTools(useImageSearch) {
+  return useImageSearch
+    ? [{ googleSearch: { searchTypes: { imageSearch: {}, webSearch: {} } } }]
+    : [{ googleSearch: {} }];
+}
+
+async function callGemini(bodyBuilder, opName = "generate", opts = {}) {
   const traceId = `tr-${++traceSeq}`;
   const baseOrder = stickyCanvasModel
     ? [stickyCanvasModel, ...CANVAS_MODELS.filter(m => m.model !== stickyCanvasModel.model)]
@@ -526,97 +535,113 @@ async function callGemini(bodyBuilder, opName = "generate") {
   for (let i = 0; i < attempts.length; i++) {
     const a = attempts[i];
     if (skipModel.has(a.model)) continue;
-    if (a.isRetry) await sleep(850 + Math.random() * 350);
+    if (a.isRetry) await sleep(700 + Math.random() * 250);
 
     const useFallback = !a.supportsThinkingLevel;
-    const payload = bodyBuilder(useFallback);
-    const bodyStr = JSON.stringify(payload);
-    const parts = payload?.contents?.[0]?.parts || [];
-    const imgCount = parts.filter(p => p.inlineData).length;
-    const hasSearch = Array.isArray(payload?.tools) && payload.tools.some(t => t.googleSearch || t.google_search);
-    const hasSchema = Boolean(payload?.generationConfig?.responseSchema);
-    const t0 = Date.now();
+    let tryImgSearch = Boolean(opts.usesImageSearch) && !useFallback && imageSearchToolSupported;
+    let didImgSearchDowngrade = false;
 
-    logEvent("info", "gemini", "request_attempt", {
-      traceId, op: opName, attempt: i + 1, model: a.model, isRetry: a.isRetry,
-      useFallback, hasSearch, hasSchema, imgCount, payloadBytes: bodyStr.length
-    });
+    while (true) {
+      const payload = bodyBuilder(useFallback, tryImgSearch);
+      const bodyStr = JSON.stringify(payload);
+      const parts = payload?.contents?.[0]?.parts || [];
+      const imgCount = parts.filter(p => p.inlineData).length;
+      const hasSearch = Array.isArray(payload?.tools) && payload.tools.some(t => t.googleSearch || t.google_search);
+      const hasSchema = Boolean(payload?.generationConfig?.responseSchema);
+      const t0 = Date.now();
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${a.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: bodyStr
+      logEvent("info", "gemini", "request_attempt", {
+        traceId, op: opName, attempt: i + 1, model: a.model, isRetry: a.isRetry,
+        useFallback, hasSearch, imageSearch: tryImgSearch, hasSchema, imgCount, payloadBytes: bodyStr.length
       });
-      const ms = Date.now() - t0;
-      if (res.ok) {
-        const json = await res.json();
-        const cand = json?.candidates?.[0];
-        modelCooldownUntil.delete(a.model);
-        if (!stickyCanvasModel || stickyCanvasModel.model !== a.model) {
-          stickyCanvasModel = { model: a.model, supportsThinkingLevel: a.supportsThinkingLevel };
-          logEvent("info", "gemini", "model_locked", { model: a.model, op: opName });
-        }
-        logEvent("info", "gemini", "response_ok", {
-          traceId, op: opName, model: a.model, status: res.status, ms,
-          finishReason: cand?.finishReason || null,
-          blockReason: json?.promptFeedback?.blockReason || null,
-          textLen: extractText(json).length,
-          groundingChunks: cand?.groundingMetadata?.groundingChunks?.length || 0,
-          usage: json?.usageMetadata || null
+
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${a.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: bodyStr
         });
-        return json;
-      }
-
-      const rawErrText = await res.text().catch(() => "");
-      let errJson = {};
-      try { errJson = JSON.parse(rawErrText); } catch {}
-      const code = res.status;
-      lastStatus = code;
-      attemptedStatuses[a.model] = code;
-      if (code === 429) lastQuota = true;
-
-      logEvent("warn", "gemini", "response_http_error", {
-        traceId, op: opName, attempt: i + 1, model: a.model, status: code, ms,
-        errCode: errJson?.error?.code, errStatus: errJson?.error?.status,
-        errMsg: errJson?.error?.message || rawErrText.slice(0, 320)
-      });
-
-      // Immediately move to next model on 400/403/404 (no wasted retry on same model)
-      if (code === 400 || code === 401 || code === 403 || code === 404) {
-        skipModel.add(a.model);
-        modelCooldownUntil.set(a.model, Date.now() + 300000);
-        if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
-        lastMsg = errJson?.error?.message || `Model ${a.model} unavailable (${code}).`;
-        continue;
-      }
-
-      // Transient 429/503/5xx: cool down exhausted model and move to next quota bucket
-      if (code === 429 || code === 503 || code >= 500) {
-        if (code === 429 && /exceeded your current quota|plan and billing/i.test(rawErrText)) {
-          skipModel.add(a.model);
-          modelCooldownUntil.set(a.model, Date.now() + 60000);
-          if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
-        } else if (a.isRetry) {
-          modelCooldownUntil.set(a.model, Date.now() + 20000);
-          if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
+        const ms = Date.now() - t0;
+        if (res.ok) {
+          const json = await res.json();
+          const cand = json?.candidates?.[0];
+          modelCooldownUntil.delete(a.model);
+          if (!stickyCanvasModel || stickyCanvasModel.model !== a.model) {
+            stickyCanvasModel = { model: a.model, supportsThinkingLevel: a.supportsThinkingLevel };
+            logEvent("info", "gemini", "model_locked", { model: a.model, op: opName });
+          }
+          logEvent("info", "gemini", "response_ok", {
+            traceId, op: opName, model: a.model, status: res.status, ms,
+            finishReason: cand?.finishReason || null,
+            blockReason: json?.promptFeedback?.blockReason || null,
+            textLen: extractText(json).length,
+            groundingChunks: cand?.groundingMetadata?.groundingChunks?.length || 0,
+            usage: json?.usageMetadata || null
+          });
+          return json;
         }
-        lastMsg = code === 429
-          ? "Rate or quota limit reached briefly. Wait a few seconds and tap Verify Unpriced / Retry."
-          : "Gemini is experiencing a temporary traffic spike. Tap Retry Scan to try again.";
-        continue;
-      }
 
-      skipModel.add(a.model);
-      lastMsg = errJson?.error?.message || `Gemini request failed (${code})`;
-    } catch (e) {
-      const ms = Date.now() - t0;
-      logEvent("error", "gemini", "request_network_error", {
-        traceId, op: opName, attempt: i + 1, model: a.model, ms,
-        name: e?.name, msg: e?.message || String(e)
-      });
-      lastMsg = e?.message || "Network error contacting Gemini.";
+        const rawErrText = await res.text().catch(() => "");
+        let errJson = {};
+        try { errJson = JSON.parse(rawErrText); } catch {}
+        const code = res.status;
+        lastStatus = code;
+        attemptedStatuses[a.model] = code;
+        if (code === 429) lastQuota = true;
+
+        logEvent("warn", "gemini", "response_http_error", {
+          traceId, op: opName, attempt: i + 1, model: a.model, status: code, ms,
+          errCode: errJson?.error?.code, errStatus: errJson?.error?.status,
+          errMsg: errJson?.error?.message || rawErrText.slice(0, 320)
+        });
+
+        // If searchTypes.imageSearch triggered HTTP 400 on this endpoint, immediately retry SAME model with plain googleSearch
+        if (code === 400 && tryImgSearch && !didImgSearchDowngrade) {
+          imageSearchToolSupported = false;
+          tryImgSearch = false;
+          didImgSearchDowngrade = true;
+          logEvent("info", "gemini", "image_search_tool_fallback", { model: a.model, op: opName });
+          continue;
+        }
+
+        // Immediately move to next model on 400/403/404 (no wasted retry on same model)
+        if (code === 400 || code === 401 || code === 403 || code === 404) {
+          skipModel.add(a.model);
+          modelCooldownUntil.set(a.model, Date.now() + 300000);
+          if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
+          lastMsg = errJson?.error?.message || `Model ${a.model} unavailable (${code}).`;
+          break;
+        }
+
+        // Transient 429/503/5xx: cool down exhausted model and move to next quota bucket
+        if (code === 429 || code === 503 || code >= 500) {
+          if (code === 429 && /exceeded your current quota|plan and billing/i.test(rawErrText)) {
+            skipModel.add(a.model);
+            modelCooldownUntil.set(a.model, Date.now() + 60000);
+            if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
+          } else if (a.isRetry) {
+            modelCooldownUntil.set(a.model, Date.now() + 20000);
+            if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
+          }
+          lastMsg = code === 429
+            ? "Rate or quota limit reached briefly. Wait a few seconds and tap Verify Unpriced / Retry."
+            : "Gemini is experiencing a temporary traffic spike. Tap Retry Scan to try again.";
+          break;
+        }
+
+        skipModel.add(a.model);
+        lastMsg = errJson?.error?.message || `Gemini request failed (${code})`;
+        break;
+      } catch (e) {
+        const ms = Date.now() - t0;
+        logEvent("error", "gemini", "request_network_error", {
+          traceId, op: opName, attempt: i + 1, model: a.model, ms,
+          name: e?.name, msg: e?.message || String(e)
+        });
+        lastMsg = e?.message || "Network error contacting Gemini.";
+        break;
+      }
     }
   }
 
@@ -635,18 +660,24 @@ async function callGemini(bodyBuilder, opName = "generate") {
 function extractText(data) { return data?.candidates?.[0]?.content?.parts?.map(p => p.text||"").join("") || ""; }
 function extractSources(data) {
   const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-  const seen = new Set(), ebay = [], other = [];
+  const seen = new Set(), out = [];
+  /* [EBAY_DISABLED]
+  const ebay = [], other = [];
+  */
   for (const c of chunks) {
-    const uri = c?.web?.uri;
-    const title = c?.web?.title || "Market Source";
+    const uri = c?.image?.sourceUri || c?.web?.uri;
+    const title = c?.image?.title || c?.image?.domain || c?.web?.title || "Google Image Match";
     if (!uri || seen.has(uri)) continue;
     if (/mercari\.com|\bmercari\b/i.test(`${uri} ${title}`)) continue;
     seen.add(uri);
+    out.push({ title, uri });
+    /* [EBAY_DISABLED]
     const entry = { title, uri };
     if (/ebay\./i.test(uri) || /\bebay\b/i.test(title)) ebay.push(entry);
     else other.push(entry);
+    */
   }
-  return [...ebay, ...other].slice(0, 5);
+  return out.slice(0, 5);
 }
 function extractJson(txt) {
   const m = txt.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -806,12 +837,14 @@ function parsePrice(val, fallback) {
   const n = Number(val);
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : fallback;
 }
+/* [EBAY_DISABLED] Keeping lookback window helper intact for later re-enabling:
 function lookbackWindow() {
   const days = clampLookback(state.settings.ebayLookbackDays);
   const now = new Date();
   const cutoff = new Date(now.getTime() - days * MS_DAY);
   return { days, todayIso: now.toISOString().slice(0, 10), cutoffIso: cutoff.toISOString().slice(0, 10) };
 }
+*/
 
 async function detectBoardRegion(base64) {
   const t0 = Date.now();
@@ -849,22 +882,20 @@ async function detectBoardRegion(base64) {
 
 async function runTriage(photoId, base64, regionBox = null) {
   const prompt = [
-    "Locate EVERY SINGLE individual collectible enamel/lapel pin visible in this image (cork board, cast board, lanyard, fabric display, or loose arrangement).",
-    "Scan systematically ROW BY ROW from top-left to bottom-right so you do NOT miss any pin — including small pins, dark pins, corner/edge pins, side-panel pins, or tight clusters.",
-    "Return a TIGHT normalized [ymin, xmin, ymax, xmax] (0-1000) box around each single pin (exclude neighboring pins and empty board space).",
-    "Include 5 visual identity slots strictly from pixels: character, subject, seriesOrMaker, editionTier (open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown), distinctiveCue.",
-    "Include rarityCues from: le_text, limited_edition, pin_on_pin, hinged, spinner, slider, jumbo, loungefly, wdi_dec, dssh, cast_exclusive, 3d_sculpted, stained_glass, chaser, super_chaser.",
-    "CHASER & SUPER CHASER DETECTION (CRITICAL): Set chaserStatus='super_chaser' for Disney Parks Hidden Disney / Hidden Mickey Super Chaser wave finale pins, 'chaser' for Chaser variants (monochromatic silver/all-metal Hidden Mickey/Disney chasers, silver silhouettes, mystery box chasers), or 'none' otherwise — even if low-priced.",
-    "HIGH-RECALL PRIORITY RANKING (NO 6-PIN CAP — include every pin): Assign scanPriority (1, 2, or 3) to every pin:",
-    "- scanPriority=1: Any Chaser/Super Chaser, LE/LR, Loungefly/BoxLunch/WDI/DSSH, pin-on-pin/3D/spinner/hinged/stained glass, jumbo, retro/anniversary, Haunted Mansion, villains, Stitch, Figment, Star Wars, or standout character showcase.",
-    "- scanPriority=2: Mystery pack pins, colored Hidden Disney/Mickey pins, attraction/snack/ear hat pins, or any pin whose edition cannot be ruled out from a board view.",
-    "- scanPriority=3: Plain generic open-edition icons, basic letters/symbols, or obvious starter pins."
+    "Locate EVERY SINGLE individual collectible enamel/lapel pin visible in this image (cork board, cast board, lanyard, fabric display, or loose spread).",
+    "Scan ROW BY ROW from top-left to bottom-right without missing small, dark, edge, or clustered pins.",
+    "Keep every text field ULTRA-CONCISE (1-3 words per slot, 2-4 words for triageReason) for fast response:",
+    "1. box2d: TIGHT [ymin, xmin, ymax, xmax] (0-1000) around just that single pin.",
+    "2. identitySlots (1-3 words each): character, subject, seriesOrMaker, editionTier (open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown), distinctiveCue.",
+    "3. rarityCues from: le_text, limited_edition, pin_on_pin, hinged, spinner, slider, jumbo, loungefly, wdi_dec, dssh, cast_exclusive, 3d_sculpted, stained_glass, chaser, super_chaser.",
+    "4. chaserStatus: 'super_chaser' (Hidden Disney/Mickey wave finale Super Chaser), 'chaser' (silver/monochromatic Hidden Mickey/Disney or mystery chaser), or 'none' — even if low-priced.",
+    "5. scanPriority (NO 6-pin cap — rank every pin): 1=Chaser/Super Chaser/LE/LR/Loungefly/WDI/DSSH/3D/hinged/spinner/jumbo/villains/Stitch/Figment/Haunted Mansion/Star Wars; 2=mystery/Hidden Disney/snack/ear hat/uncertain; 3=plain open-edition/generic."
   ].join("\n");
   const t0 = Date.now();
   const data = await callGemini((fallback) => ({
     contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: base64 } }, { text: prompt }] }],
     generationConfig: {
-      ...(fallback ? {} : { thinkingConfig: { thinkingLevel: "MEDIUM" } }),
+      ...(fallback ? {} : { thinkingConfig: { thinkingLevel: "LOW" } }),
       responseMimeType: "application/json",
       responseSchema: {
         type: "OBJECT",
@@ -941,6 +972,7 @@ async function runTriage(photoId, base64, regionBox = null) {
   return pins;
 }
 
+/* [EBAY_DISABLED] Keeping eBay sold URL builder intact for easy re-enabling later:
 function buildEbaySoldUrl(pinTitle, seriesOrEdition, customQuery) {
   const raw = (customQuery || "").trim()
     ? customQuery.trim()
@@ -948,6 +980,15 @@ function buildEbaySoldUrl(pinTitle, seriesOrEdition, customQuery) {
   const cleaned = raw.replace(/[^\w\s-]/g, " ").replace(/\s+/g, " ").trim();
   const q = /\bpin\b/i.test(cleaned) ? cleaned : `${cleaned} disney pin`.trim();
   return `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(q.slice(0, 95))}&LH_Sold=1&LH_Complete=1`;
+}
+*/
+function buildGoogleImagesUrl(pinTitle, seriesOrEdition, customQuery) {
+  const raw = (customQuery || "").trim()
+    ? customQuery.trim()
+    : [pinTitle, seriesOrEdition && !/unverified|unknown/i.test(seriesOrEdition) ? seriesOrEdition : ""].filter(Boolean).join(" ");
+  const cleaned = raw.replace(/[^\w\s-]/g, " ").replace(/\s+/g, " ").trim();
+  const q = /\bpin\b/i.test(cleaned) ? cleaned : `${cleaned} disney pin`.trim();
+  return `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(`${q.slice(0, 95)} -site:mercari.com`)}`;
 }
 function sanitizeRefImageUrl(raw) {
   if (!raw || typeof raw !== "string") return "";
@@ -977,14 +1018,31 @@ function hostLabel(raw, fallback) {
 
 function extractImgFromGrounding(data) {
   try {
+    const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    for (const c of chunks) {
+      const gImg = c?.image;
+      if (!gImg?.imageUri) continue;
+      if (/mercari\.com|\bmercari\b/i.test(`${gImg.imageUri} ${gImg.sourceUri || ""} ${gImg.domain || ""} ${gImg.title || ""}`)) continue;
+      const cleanImg = sanitizeRefImageUrl(gImg.imageUri);
+      if (cleanImg) {
+        return {
+          imageUrl: cleanImg,
+          sourceUrl: sanitizeRefPageUrl(gImg.sourceUri || ""),
+          sourceTitle: gImg.domain || gImg.title || "Google Image Search"
+        };
+      }
+    }
     const raw = JSON.stringify(data?.candidates?.[0]?.groundingMetadata || {});
-    const m = raw.match(/https:\/\/i\.ebayimg\.com\/images\/g\/[A-Za-z0-9~_-]+\/s-l\d+\.(?:jpg|jpeg|png|webp)/i);
-    if (m?.[0]) return sanitizeRefImageUrl(m[0]);
+    const m = raw.match(/https:\/\/[^"\\\s]+\.(?:jpg|jpeg|png|webp)(?:\?[^"\\\s]*)?/i);
+    if (m?.[0]) {
+      const clean = sanitizeRefImageUrl(m[0]);
+      if (clean) return { imageUrl: clean, sourceUrl: "", sourceTitle: "Google Image Search" };
+    }
   } catch {}
-  return "";
+  return { imageUrl: "", sourceUrl: "", sourceTitle: "" };
 }
 
-function buildValObj(parsed, sources, pricingMode, fallbackChaser = "none", lookbackDays = clampLookback(state.settings.ebayLookbackDays), groundingImg = "") {
+function buildValObj(parsed, sources, pricingMode, fallbackChaser = "none", lookbackDays = clampLookback(state.settings.ebayLookbackDays), groundingImg = null) {
   const low = parsePrice(parsed.estimatedLowUsd, 5);
   const med = parsePrice(parsed.estimatedMedianUsd, Math.max(low, 8));
   const high = parsePrice(parsed.estimatedHighUsd, Math.max(med, 12));
@@ -996,10 +1054,12 @@ function buildValObj(parsed, sources, pricingMode, fallbackChaser = "none", look
   const slots = parsed.identitySlots || {};
   const chaserFromModel = normChaser(parsed.chaserStatus, pinTitle, seriesOrEdition, slots.seriesOrMaker, slots.distinctiveCue);
   const chaserStatus = chaserFromModel !== "none" ? chaserFromModel : (fallbackChaser || "none");
-  const ebaySearchUrl = buildEbaySoldUrl(pinTitle, seriesOrEdition, parsed.ebaySearchQuery);
-  const referenceImageUrl = sanitizeRefImageUrl(parsed.referenceImageUrl) || groundingImg;
-  const referenceImageSourceUrl = sanitizeRefPageUrl(parsed.referencePageUrl) || sources[0]?.uri || ebaySearchUrl;
-  const referenceImageSourceTitle = hostLabel(referenceImageSourceUrl, sources[0]?.title || "eBay Sold Search");
+  const googleImagesUrl = buildGoogleImagesUrl(pinTitle, seriesOrEdition, parsed.ebaySearchQuery);
+  /* [EBAY_DISABLED] const ebaySearchUrl = buildEbaySoldUrl(pinTitle, seriesOrEdition, parsed.ebaySearchQuery); */
+  const gImgUrl = groundingImg?.imageUrl || "";
+  const referenceImageUrl = gImgUrl || sanitizeRefImageUrl(parsed.referenceImageUrl);
+  const referenceImageSourceUrl = groundingImg?.sourceUrl || sanitizeRefPageUrl(parsed.referencePageUrl) || sources[0]?.uri || googleImagesUrl;
+  const referenceImageSourceTitle = groundingImg?.sourceTitle || hostLabel(referenceImageSourceUrl, sources[0]?.title || "Google Images");
   const val = {
     pinTitle,
     seriesOrEdition,
@@ -1011,13 +1071,13 @@ function buildValObj(parsed, sources, pricingMode, fallbackChaser = "none", look
     confidence: conf,
     scrapperRisk: parsed.scrapperRisk || "low",
     scrapperCheckTips: Array.isArray(parsed.scrapperCheckTips) ? parsed.scrapperCheckTips.slice(0, 3) : [],
-    pricingSummary: parsed.pricingSummary || `Estimated from eBay sold sales over the last ${lookbackDays} days.`,
+    pricingSummary: parsed.pricingSummary || "Estimated from Google Image Search visual matches (Mercari excluded).",
     pricingMode,
     sources,
     referenceImageUrl,
     referenceImageSourceUrl,
     referenceImageSourceTitle,
-    ebaySearchUrl,
+    googleImagesUrl,
     verifiedAt: new Date().toISOString(),
     ageDays: 0,
     isStaleOver30Days: false,
@@ -1029,38 +1089,44 @@ function buildValObj(parsed, sources, pricingMode, fallbackChaser = "none", look
 async function verifyCropLive(cropBase64, opts = {}) {
   const { userHint = "", rejectedTitle = "", isDeep = false, fallbackChaser = "none" } = opts;
   const op = isDeep ? "requery_pin" : "stage2_single";
-  const { days, todayIso, cutoffIso } = lookbackWindow();
+  const days = clampLookback(state.settings.ebayLookbackDays);
+  /* [EBAY_DISABLED] const { days, todayIso, cutoffIso } = lookbackWindow(); */
   const guidance = isDeep
     ? [
         "BLIND VISUAL RE-IDENTIFICATION REQUIRED:",
         rejectedTitle
-          ? `- The user REJECTED or doubted the previous match ("${rejectedTitle}"). DO NOT reuse or anchor on "${rejectedTitle}" unless every micro-detail in these pixels strictly proves it.`
+          ? `- The user REJECTED the previous match ("${rejectedTitle}"). DO NOT reuse "${rejectedTitle}" unless every pixel detail strictly proves it.`
           : "- Perform a fresh visual identification from scratch.",
-        "- FIRST inspect EVERY tiny detail in this high-resolution crop: look closely inside ears, face, eyes, chest, hands, feet, small hearts/apples/characters/emblems, colors, borders, and any text.",
-        "- THEN search Google/eBay/PinPics using those exact observed visual details to find the true pin.",
+        "- Inspect tiny artwork inside ears, face, chest, hands, feet, emblems, colors, and text, then run Google Image Search to match the true pin.",
         userHint ? `- USER CLUE: "${userHint}". Prioritize this clue alongside the pixels.` : ""
       ]
     : [
         "INDEPENDENT HIGH-RES CROP INSPECTION:",
-        "- Inspect EVERY tiny detail in this zoomed crop from scratch (faces/art inside ears, chest/feet motifs, exact colors, logos, text) BEFORE searching eBay/PinPics.",
+        "- Inspect micro-details in this zoomed crop (ear art, chest/feet motifs, exact colors, text) BEFORE running Google Image Search.",
         userHint ? `- USER CLUE: "${userHint}".` : ""
       ];
 
   const makePrompt = (withSearch) => [
     "You are an expert Disneyland collectible enamel pin appraiser.",
     withSearch
+      ? "Analyze this high-resolution zoomed pin crop and use Google Image Search (and web search) to visually match the exact pin and estimate its realistic USD collector market value range."
+      : "Analyze this high-resolution zoomed pin crop and estimate a realistic conservative USD collector value range from the pixels and edition cues (note in pricingSummary that this is a visual estimate without live search).",
+    /* [EBAY_DISABLED] Original eBay sold-listing prompt lines preserved intact:
+    withSearch
       ? `Analyze this high-resolution zoomed pin crop and use Google Search to identify the exact pin and find REAL eBay completed/sold listings from the last ${days} days (${cutoffIso} to ${todayIso}).`
       : `Analyze this high-resolution zoomed pin crop and estimate a realistic conservative eBay sold price range (last ${days} days) from the pixels and Disney collector edition cues (note in pricingSummary that this is a visual estimate without live web search).`,
-    ...guidance,
     `PRICING SOURCE RULE: Use ONLY eBay completed/sold sales from the last ${days} days (${cutoffIso} through ${todayIso}). DO NOT use Mercari or Mercari prices under any circumstances. Ignore inflated unsold Buy It Now asking prices. (You may use PinPics only to confirm pin identity/chaser status.)`,
-    "CHASER / SUPER CHASER RULE: Explicitly set chaserStatus='super_chaser' (Hidden Disney/Mickey Super Chaser), 'chaser' (monochromatic silver Hidden Mickey/Disney chaser or mystery box chaser), or 'none' even if sold value is low.",
-    "REFERENCE PHOTO RULE: If Google Search returns a direct https:// product image URL of the matched pin (such as https://i.ebayimg.com/images/g/.../s-l500.jpg or a PinPics image), include it in referenceImageUrl; otherwise leave referenceImageUrl as an empty string (NEVER guess or invent a URL).",
-    "Respond ONLY with a ```json block:",
-    `{"pinTitle":"","seriesOrEdition":"","chaserStatus":"none|chaser|super_chaser","identitySlots":{"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":"micro-details seen in pixels"},"estimatedLowUsd":10,"estimatedMedianUsd":15,"estimatedHighUsd":22,"confidence":"high|medium|low","scrapperRisk":"low|elevated|high","scrapperCheckTips":["","",""],"pricingSummary":"1-2 sentences on eBay sold sales in the last ${days} days and chaser/tier status.","referenceImageUrl":"","referencePageUrl":"","ebaySearchQuery":"concise 4-8 word eBay search query"}`
+    */
+    ...guidance,
+    "PRICING SOURCE RULE (NO MERCARI): Use Google Image Search visual matches and non-Mercari collector/marketplace data (PinPics, WorthPoint, Disney Pin Forum, Poshmark, Whatnot, collector sites, etc.). STRICTLY NEVER use Mercari (mercari.com), Mercari listings, Mercari images, or Mercari prices under any circumstances.",
+    "CHASER / SUPER CHASER RULE: Explicitly set chaserStatus='super_chaser' (Hidden Disney/Mickey Super Chaser), 'chaser' (monochromatic silver Hidden Mickey/Disney chaser or mystery box chaser), or 'none' even if value is low.",
+    "REFERENCE PHOTO RULE: If Google Image Search returns a direct non-Mercari https:// image URL of the matched pin, include it in referenceImageUrl; otherwise leave empty (NEVER invent a URL). Keep scrapperCheckTips=[] when scrapperRisk is 'low'.",
+    "Respond ONLY with one concise ```json block:",
+    `{"pinTitle":"","seriesOrEdition":"","chaserStatus":"none|chaser|super_chaser","identitySlots":{"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":"key pixel details"},"estimatedLowUsd":10,"estimatedMedianUsd":15,"estimatedHighUsd":22,"confidence":"high|medium|low","scrapperRisk":"low|elevated|high","scrapperCheckTips":[],"pricingSummary":"1 concise sentence on Google Image Search visual match and non-Mercari value.","referenceImageUrl":"","referencePageUrl":"","ebaySearchQuery":"concise 4-7 word search query"}`
   ].filter(Boolean).join("\n");
 
   let data, mode = "live_search";
-  const thinkLvl = isDeep ? "HIGH" : "MEDIUM";
+  const thinkLvl = isDeep ? "MEDIUM" : "LOW";
   const skipSearch = !isDeep && Date.now() < searchCooldownUntil;
   const runVision = async () => {
     mode = "vision_estimate";
@@ -1073,11 +1139,11 @@ async function verifyCropLive(cropBase64, opts = {}) {
     data = await runVision();
   } else {
     try {
-      data = await callGemini((fallback) => ({
+      data = await callGemini((fallback, useImageSearch) => ({
         contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: cropBase64 } }, { text: makePrompt(true) }] }],
-        tools: [{ googleSearch: {} }],
+        tools: buildSearchTools(useImageSearch),
         generationConfig: fallback ? {} : { thinkingConfig: { thinkingLevel: thinkLvl } }
-      }), `${op}_search`);
+      }), `${op}_search`, { usesImageSearch: true });
     } catch (e) {
       if (!e.canFallbackWithoutSearch) throw e;
       if (e.isQuota) searchCooldownUntil = Date.now() + 60000;
@@ -1091,7 +1157,7 @@ async function verifyCropLive(cropBase64, opts = {}) {
     logEvent("error", "stage2", "single_parse_failed", { op, mode, preview: rawTxt.slice(0, 320) });
     throw new Error("Could not parse valuation response.");
   }
-  return buildValObj(parsed, mode === "live_search" ? extractSources(data) : [], mode, isDeep ? "none" : fallbackChaser, days, mode === "live_search" ? extractImgFromGrounding(data) : "");
+  return buildValObj(parsed, mode === "live_search" ? extractSources(data) : [], mode, isDeep ? "none" : fallbackChaser, days, mode === "live_search" ? extractImgFromGrounding(data) : null);
 }
 
 function stopVerification() {
@@ -1209,9 +1275,9 @@ async function verifyPinsQueue(pins, forceRefresh) {
   }
 
   let nextIdx = 0;
-  const workerCount = Math.min(2, queue.length);
+  const workerCount = Math.min(4, queue.length);
   const runWorker = async (workerIdx) => {
-    if (workerIdx > 0) await sleep(220 * workerIdx);
+    if (workerIdx > 0) await sleep(80 * workerIdx);
     while (nextIdx < queue.length) {
       if (state.activeVerifyRunId !== runId) return;
       const pin = queue[nextIdx++];
@@ -1265,7 +1331,7 @@ async function verifyPinsQueue(pins, forceRefresh) {
       saveHistory(state.session);
       render();
       if (nextIdx < queue.length && state.activeVerifyRunId === runId) {
-        await sleep(180);
+        await sleep(60);
       }
     }
   };
@@ -1323,30 +1389,33 @@ function render() {
     const cacheCount = Object.keys(loadCacheMap()).length;
     const errCount = diagLogs.filter(l => l.level === "error").length;
     const warnCount = diagLogs.filter(l => l.level === "warn").length;
-    const days = clampLookback(state.settings.ebayLookbackDays);
+    /* [EBAY_DISABLED] const days = clampLookback(state.settings.ebayLookbackDays); */
     html += `<div style="max-width:680px;margin:0 auto;display:grid;gap:18px">
       <div class="card" style="display:grid;gap:18px">
-        <div><h2 style="margin:0 0 6px;font-size:20px">Trade Value Tiers &amp; eBay Lookback</h2><p style="margin:0;font-size:13px;color:var(--sub)">Thresholds re-tier active overlays instantly. Chasers &amp; Super Chasers are always highlighted even below thresholds.</p></div>
+        <div><h2 style="margin:0 0 6px;font-size:20px">Trade Value Tiers</h2><p style="margin:0;font-size:13px;color:var(--sub)">Thresholds re-tier active overlays instantly. Chasers &amp; Super Chasers are always highlighted even below thresholds.</p></div>
         <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Good Find Minimum</span><span class="mono" id="goodValLbl">$${state.settings.goodMinUsd}+</span></div>
         <input id="goodSlider" type="range" min="5" max="60" value="${state.settings.goodMinUsd}" style="width:100%" /></div>
         <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Grail Minimum</span><span class="mono" id="grailValLbl">$${state.settings.grailMinUsd}+</span></div>
         <input id="grailSlider" type="range" min="15" max="150" step="5" value="${state.settings.grailMinUsd}" style="width:100%" /></div>
-        <div style="border-top:1px solid var(--border);padding-top:14px;display:grid;gap:10px">
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600"><span>eBay Sold Lookback Window</span><span class="mono" id="lookbackLbl" style="color:var(--primary)">Last ${days} days</span></div>
-          <p style="margin:0;font-size:12px;color:var(--sub)">Uses completed eBay sales within this window only (Mercari is excluded).</p>
+        <div style="border-top:1px solid var(--border);padding-top:14px;display:grid;gap:6px">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600"><span>Valuation Source</span><span class="mono" style="color:var(--primary);font-size:12px">Google Image Search</span></div>
+          <p style="margin:0;font-size:12px;color:var(--sub)">Uses Google Image Search visual matches &amp; collector databases. Mercari is strictly excluded (eBay lookups paused).</p>
+          <!-- [EBAY_DISABLED] eBay Sold Lookback Window controls kept intact for later re-enabling:
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600"><span>eBay Sold Lookback Window</span><span class="mono" id="lookbackLbl" style="color:var(--primary)">Last 90 days</span></div>
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
-            ${[30,60,90,180].map(d => `<button type="button" class="preset-btn ${days===d?"active":""}" data-lookback="${d}">${d}d</button>`).join("")}
-            <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
-              <input id="lookbackInput" type="number" min="7" max="365" value="${days}" class="input mono" style="width:76px;padding:6px 8px;font-weight:700" />
-              <span style="font-size:12px;color:var(--sub)">days</span>
-            </div>
+            <button type="button" class="preset-btn" data-lookback="30">30d</button>
+            <button type="button" class="preset-btn" data-lookback="60">60d</button>
+            <button type="button" class="preset-btn" data-lookback="90">90d</button>
+            <button type="button" class="preset-btn" data-lookback="180">180d</button>
+            <input id="lookbackInput" type="number" min="7" max="365" value="90" class="input mono" style="width:76px;padding:6px 8px;font-weight:700" />
           </div>
+          -->
         </div>
         <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px"><span>Verify all pins on board (High Recall)</span><input id="verifyAllChk" type="checkbox" ${state.settings.verifyAllPins?"checked":""}/></label>
         <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px"><span>Auto-refresh cached prices older than 30 days</span><input id="auto30" type="checkbox" ${state.settings.autoRefreshOver30Days?"checked":""}/></label>
         <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px"><span>Show dots on common pins (tap to verify live)</span><input id="showCommon" type="checkbox" ${state.settings.showCommonMarkers?"checked":""}/></label>
         <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px"><span>Show scrapper check warnings</span><input id="showScrap" type="checkbox" ${state.settings.showScrapperBadges?"checked":""}/></label>
-        <div style="border-top:1px solid var(--border);padding-top:12px;font-size:12px;color:var(--sub)">Local anti-overfit eBay cache: <strong class="mono">${cacheCount}</strong> exact-key pins stored</div>
+        <div style="border-top:1px solid var(--border);padding-top:12px;font-size:12px;color:var(--sub)">Local anti-overfit Google Image cache: <strong class="mono">${cacheCount}</strong> exact-key pins stored</div>
       </div>
 
       <div class="card" style="display:grid;gap:14px">
@@ -1383,12 +1452,12 @@ function render() {
     html += `<div class="card hero">
       <div style="font-size:12px;font-weight:700;color:var(--primary)">Disneyland Pin Trading Viewfinder</div>
       <h1>Spot the real grails on any pin board in seconds.</h1>
-      <p>Snap a cast member board or lanyard. PinScout zooms into dense pins, verifies eBay sold comps (last ${state.settings.ebayLookbackDays}d, no Mercari), auto-flags Chasers &amp; Super Chasers, and alerts on scrapper risks before you trade.</p>
+      <p>Snap a cast member board or lanyard. PinScout zooms into dense pins, values pins via Google Image Search (no Mercari), auto-flags Chasers &amp; Super Chasers, and alerts on scrapper risks before you trade.</p>
       <div class="hero-actions">
         <button class="btn-primary" id="takePhotoBtn" type="button">Take Photo</button>
         <button class="btn-secondary" id="uploadPhotoBtn" type="button">Upload Photos (1–6)</button>
       </div>
-      <div class="meta-line"><span>Good Find: $${state.settings.goodMinUsd}+</span><span>·</span><span>Grail: $${state.settings.grailMinUsd}+</span><span>·</span><span>eBay sold (${state.settings.ebayLookbackDays}d)</span><span>·</span><span>Auto-flags Chasers</span></div>
+      <div class="meta-line"><span>Good Find: $${state.settings.goodMinUsd}+</span><span>·</span><span>Grail: $${state.settings.grailMinUsd}+</span><span>·</span><span>Google Image Search (no Mercari)</span><span>·</span><span>Auto-flags Chasers</span></div>
     </div>`;
   } else {
     const active = state.session.photos.find(p => p.photoId === state.activePhotoId) || state.session.photos[0];
@@ -1410,7 +1479,7 @@ function render() {
     if (state.zoom <= 1) { state.tx = 0; state.ty = 0; }
 
     html += `<div class="card status-bar">
-      <div><strong>${esc(state.session.title)}</strong> <span style="font-size:12px;color:var(--sub);margin-left:8px">${active.triageStatus==="scanning"?"Detecting board &amp; pins...":busyCount>0?`Pricing ${pricedCount} / ${pricedCount + busyCount} (eBay ${state.settings.ebayLookbackDays}d)...`:`${pricedCount}/${allPins.length} priced · ${finds.length} targets${chaserCount?` · ${chaserCount} chaser`:""}`}</span></div>
+      <div><strong>${esc(state.session.title)}</strong> <span style="font-size:12px;color:var(--sub);margin-left:8px">${active.triageStatus==="scanning"?"Detecting board &amp; pins...":busyCount>0?`Matching ${pricedCount} / ${pricedCount + busyCount} (Google Images)...`:`${pricedCount}/${allPins.length} priced · ${finds.length} targets${chaserCount?` · ${chaserCount} chaser`:""}`}</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         ${busyCount>0?`<button class="btn-secondary" id="stopVerifyBtn" style="min-height:38px">Stop</button>`:""}
         ${active.triageStatus!=="scanning" && busyCount===0 && unpricedPins.length>0?`<button class="btn-primary" id="verifyUnpricedBtn" style="min-height:38px">Verify ${unpricedPins.length} Unpriced</button>`:""}
@@ -1470,34 +1539,33 @@ function render() {
         const tag = cs === "super_chaser" ? `<span class="chaser-tag super_chaser">Super Chaser</span>` : cs === "chaser" ? `<span class="chaser-tag chaser">Chaser</span>` : "";
         const verifyTag = lowConf ? `<span style="padding:1px 5px;border-radius:5px;font-size:10px;font-weight:700;background:#FEF3C7;color:#92400E">Verify</span>` : "";
         return `<button class="find-card ${cs!=="none"?cs:""} ${p.pinId===state.selectedPinId?"active":""}" data-focus="${p.pinId}">${p.cropDataUrl?`<img src="${p.cropDataUrl}"/>`:""}<div style="min-width:0;flex:1"><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="mono" style="font-weight:700;font-size:14px">${priceTxt}</span>${verifyTag}${tag}</div><div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px">${esc(titleTxt)}</div></div></button>`;
-      }).join("")}</div>` : `<p style="margin:8px 0 0;font-size:12px;color:var(--sub)">No $${state.settings.goodMinUsd}+ finds or chasers yet. Tap any dot on the photo to check eBay sold comps (${state.settings.ebayLookbackDays}d).</p>`}
+      }).join("")}</div>` : `<p style="margin:8px 0 0;font-size:12px;color:var(--sub)">No $${state.settings.goodMinUsd}+ finds or chasers yet. Tap any dot on the photo to match via Google Image Search (Mercari excluded).</p>`}
     </div></div>`;
 
     if (sel) {
       const v = sel.valuation, cs = chaserOf(sel), busy = sel.verificationStatus==="verifying"||sel.verificationStatus==="requerying";
-      const lbDays = v?.ebayLookbackDays ?? state.settings.ebayLookbackDays;
+      /* [EBAY_DISABLED] const lbDays = v?.ebayLookbackDays ?? state.settings.ebayLookbackDays; */
       const csName = cs === "super_chaser" ? "Super Chaser" : cs === "chaser" ? "Chaser" : "";
       const headColor = cs === "super_chaser" ? "var(--super)" : cs === "chaser" ? "var(--chaser)" : "var(--primary)";
-      const matchQuery = `${v?.pinTitle || sel.visualLabel} disney pin`.trim();
-      const ebayPhotosUrl = v?.ebaySearchUrl || buildEbaySoldUrl(v?.pinTitle || sel.visualLabel, v?.seriesOrEdition || "");
-      const googlePhotosUrl = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(matchQuery)}`;
+      const googlePhotosUrl = v?.googleImagesUrl || buildGoogleImagesUrl(v?.pinTitle || sel.visualLabel, v?.seriesOrEdition || "");
+      /* [EBAY_DISABLED] const ebayPhotosUrl = v?.ebaySearchUrl || buildEbaySoldUrl(v?.pinTitle || sel.visualLabel, v?.seriesOrEdition || ""); */
       const refImgUrl = v?.referenceImageUrl || "";
-      const refPageUrl = v?.referenceImageSourceUrl || ebayPhotosUrl;
-      const refSrcLbl = v?.referenceImageSourceTitle || "eBay Sold Search";
+      const refPageUrl = v?.referenceImageSourceUrl || googlePhotosUrl;
+      const refSrcLbl = v?.referenceImageSourceTitle || "Google Images";
 
       html += `<div class="inspector-sheet" id="sheetBackdrop"><div class="inspector-panel">
         <div class="grab"></div>
         <div style="display:flex;justify-content:space-between;align-items:start;gap:12px">
           ${!v && sel.cropDataUrl ? `<img src="${sel.cropDataUrl}" style="width:68px;height:68px;border-radius:12px;background:#14161B;object-fit:contain;border:1px solid var(--border);flex-shrink:0"/>` : ""}
-          <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:700;color:${headColor}">${csName?`${csName.toUpperCase()} · `:""}${tierOf(sel).toUpperCase()}</div><h3 style="margin:4px 0">${esc(v?.pinTitle || sel.visualLabel)}</h3><div style="font-size:12px;color:var(--sub)">${esc(v?.seriesOrEdition || sel.identitySlots?.seriesOrMaker || "")} ${v ? `· ${esc(v.confidence)} confidence · ${v.fromCache?`Cached ${v.ageDays}d ago (${lbDays}d eBay)`:v.pricingMode==="vision_estimate"?"Vision Estimate":`eBay sold (${lbDays}d)`}`:""}</div></div>
+          <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:700;color:${headColor}">${csName?`${csName.toUpperCase()} · `:""}${tierOf(sel).toUpperCase()}</div><h3 style="margin:4px 0">${esc(v?.pinTitle || sel.visualLabel)}</h3><div style="font-size:12px;color:var(--sub)">${esc(v?.seriesOrEdition || sel.identitySlots?.seriesOrMaker || "")} ${v ? `· ${esc(v.confidence)} confidence · ${v.fromCache?`Cached ${v.ageDays}d ago (Google Images)`:v.pricingMode==="vision_estimate"?"Vision Estimate":"Google Image Search"}`:""}</div></div>
           <button class="btn-secondary" id="closeInsp" style="min-height:36px;padding:4px 10px">Close</button>
         </div>
         ${v && !busy ? `<div class="compare-wrap">
           <div class="compare-head">
             <strong>Visual Match Comparison</strong>
             <div style="display:flex;gap:10px;font-size:11px;font-weight:600">
-              <a href="${esc(ebayPhotosUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);text-decoration:none">eBay Sold Photos ↗</a>
-              <a href="${esc(googlePhotosUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--sub);text-decoration:none">Google Images ↗</a>
+              <!-- [EBAY_DISABLED] <a href="..." target="_blank" rel="noopener noreferrer">eBay Sold Photos ↗</a> -->
+              <a href="${esc(googlePhotosUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);text-decoration:none">Google Images ↗</a>
             </div>
           </div>
           <div class="compare-grid">
@@ -1509,18 +1577,18 @@ function render() {
               <div class="compare-stage ref" id="refStage">
                 ${refImgUrl
                   ? `<a href="${esc(refPageUrl)}" target="_blank" rel="noopener noreferrer" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center"><img id="refCompImg" src="${esc(refImgUrl)}" referrerpolicy="no-referrer" alt="Matched reference pin"/></a>`
-                  : `<div class="compare-fallback"><span>Compare against live eBay sold listings</span><a href="${esc(ebayPhotosUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="min-height:34px;padding:6px 10px;font-size:11px;text-decoration:none">View eBay Sold ↗</a></div>`}
+                  : `<div class="compare-fallback"><span>Compare visually on Google Images</span><a href="${esc(googlePhotosUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="min-height:34px;padding:6px 10px;font-size:11px;text-decoration:none">Google Images ↗</a></div>`}
               </div>
-              <a href="${esc(refPageUrl)}" target="_blank" rel="noopener noreferrer" class="compare-cap link"><span>${esc(refImgUrl ? refSrcLbl : "eBay Sold Search")}</span><span>↗</span></a>
+              <a href="${esc(refPageUrl)}" target="_blank" rel="noopener noreferrer" class="compare-cap link"><span>${esc(refImgUrl ? refSrcLbl : "Google Images")}</span><span>↗</span></a>
             </div>
           </div>
           <div style="font-size:11px;color:var(--sub)">Look different from your pin? Tap <strong>Re-Query Visual &amp; Price</strong> below for a blind re-check.</div>
         </div>` : ""}
-        ${csName ? `<div class="chaser-banner ${cs}"><strong>${csName} Identified</strong><div style="margin-top:2px;font-size:11px;opacity:0.9">${v && v.estimatedMedianUsd < state.settings.goodMinUsd ? `Flagged automatically even though eBay sold value is below your $${state.settings.goodMinUsd} threshold.` : "Highlighted automatically on the board overlay."}</div></div>` : ""}
-        ${busy ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted);font-size:13px;font-weight:600">${sel.verificationStatus==="requerying"?"Running blind visual re-identification & eBay sold lookup...":`Checking eBay sold sales (last ${state.settings.ebayLookbackDays}d)...`}</div>`
+        ${csName ? `<div class="chaser-banner ${cs}"><strong>${csName} Identified</strong><div style="margin-top:2px;font-size:11px;opacity:0.9">${v && v.estimatedMedianUsd < state.settings.goodMinUsd ? `Flagged automatically even though estimated value is below your $${state.settings.goodMinUsd} threshold.` : "Highlighted automatically on the board overlay."}</div></div>` : ""}
+        ${busy ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted);font-size:13px;font-weight:600">${sel.verificationStatus==="requerying"?"Running blind visual re-identification via Google Image Search...":"Matching pin via Google Image Search (no Mercari)..."}</div>`
           : sel.verificationStatus==="error" ? `<div class="warn-box" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:8px"><span>${esc(sel.errorMessage)}</span><button type="button" class="btn-secondary" id="copyPinErrLog" style="min-height:32px;padding:4px 8px;font-size:11px">Copy Log</button></div>`
-          : v ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted)"><div style="display:flex;justify-content:space-between;align-items:baseline"><div><div style="font-size:11px;color:var(--sub)">eBay Sold Est. (${lbDays}d)</div><span class="mono" style="font-size:24px;font-weight:800">$${Math.round(v.estimatedMedianUsd)}</span></div><span class="mono" style="font-size:13px">Range $${Math.round(v.estimatedLowUsd)}–$${Math.round(v.estimatedHighUsd)}</span></div><p style="margin:8px 0 0;font-size:12px;color:var(--sub)">${esc(v.pricingSummary)}</p></div>`
-          : `<p style="margin-top:14px;font-size:12px;color:var(--sub)">Triaged as common. Tap Verify Price Live below to check eBay sold sales (last ${state.settings.ebayLookbackDays}d).</p>`}
+          : v ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted)"><div style="display:flex;justify-content:space-between;align-items:baseline"><div><div style="font-size:11px;color:var(--sub)">Google Image Est.</div><span class="mono" style="font-size:24px;font-weight:800">$${Math.round(v.estimatedMedianUsd)}</span></div><span class="mono" style="font-size:13px">Range $${Math.round(v.estimatedLowUsd)}–$${Math.round(v.estimatedHighUsd)}</span></div><p style="margin:8px 0 0;font-size:12px;color:var(--sub)">${esc(v.pricingSummary)}</p></div>`
+          : `<p style="margin-top:14px;font-size:12px;color:var(--sub)">Triaged as common. Tap Verify Price Live below to match via Google Image Search (Mercari excluded).</p>`}
         ${v?.fromCache && v.isStaleOver30Days && !busy ? `<div class="stale-box" style="margin-top:12px"><span>Cached ${v.ageDays} days ago (&gt;30d)</span><button class="btn-primary" id="refreshOneBtn" style="min-height:34px;background:var(--stale)">Refresh Price</button></div>` : ""}
         ${v && v.scrapperRisk !== "low" ? `<div class="warn-box" style="margin-top:12px"><strong>Check Back — ${esc(v.scrapperRisk)} scrapper risk</strong><ul style="margin:6px 0 0;padding-left:18px">${(v.scrapperCheckTips||[]).map(t=>`<li>${esc(t)}</li>`).join("")}</ul></div>` : ""}
         ${v?.sources?.length ? `<div class="sources" style="margin-top:12px;border:1px solid var(--border);border-radius:12px">${v.sources.map(s=>`<a href="${esc(s.uri)}" target="_blank" rel="noopener noreferrer"><span>${esc(s.title)}</span><span>↗</span></a>`).join("")}</div>` : ""}
@@ -1703,9 +1771,10 @@ function bindEvents() {
     rci.onerror = () => {
       const stage = document.getElementById("refStage");
       const sel = getSelectedPin();
-      const ebayUrl = sel?.valuation?.ebaySearchUrl || buildEbaySoldUrl(sel?.valuation?.pinTitle || sel?.visualLabel || "Disney Pin", sel?.valuation?.seriesOrEdition || "");
+      const googleUrl = sel?.valuation?.googleImagesUrl || buildGoogleImagesUrl(sel?.valuation?.pinTitle || sel?.visualLabel || "Disney Pin", sel?.valuation?.seriesOrEdition || "");
+      /* [EBAY_DISABLED] const ebayUrl = sel?.valuation?.ebaySearchUrl || buildEbaySoldUrl(sel?.valuation?.pinTitle || sel?.visualLabel || "Disney Pin", sel?.valuation?.seriesOrEdition || ""); */
       if (stage) {
-        stage.innerHTML = `<div class="compare-fallback"><span>Host blocked inline photo</span><a href="${esc(ebayUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="min-height:34px;padding:6px 10px;font-size:11px;text-decoration:none">View eBay Sold ↗</a></div>`;
+        stage.innerHTML = `<div class="compare-fallback"><span>Host blocked inline photo</span><a href="${esc(googleUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="min-height:34px;padding:6px 10px;font-size:11px;text-decoration:none">Google Images ↗</a></div>`;
       }
     };
   }

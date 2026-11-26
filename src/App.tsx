@@ -1109,8 +1109,8 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
                 <span>
-                  Live Google Search grounding reached this key&apos;s quota limit, so prices shown are Gemini Vision visual appraisals. Select a billing-enabled key in{' '}
-                  <strong>Settings &gt; Secrets</strong> for live eBay sold links.
+                  Live Google Image Search reached this key&apos;s quota limit, so prices shown are Gemini Vision visual appraisals. Select a billing-enabled key in{' '}
+                  <strong>Settings &gt; Secrets</strong> for live search matches.
                 </span>
               </div>
               <button
@@ -1168,7 +1168,7 @@ export default function App() {
                     Spot the real grails on any pin board in seconds.
                   </h1>
                   <p className="mt-3 max-w-xl text-sm leading-relaxed text-[var(--muted-foreground)] lg:text-base">
-                    Snap a cast member board, lanyard, or loose collection. PinScout locates every pin, zooms cleanly into tight clusters, verifies live eBay sold comps, and alerts you to counterfeit scrapper risk before you trade.
+                    Snap a cast member board, lanyard, or loose collection. PinScout locates every pin, zooms cleanly into tight clusters, values pins via Google Image Search (Mercari excluded), and alerts you to counterfeit scrapper risk before you trade.
                   </p>
                 </div>
 
@@ -1201,7 +1201,7 @@ export default function App() {
                   <span aria-hidden="true">·</span>
                   <span>Grail: ${settings.grailMinUsd}+</span>
                   <span aria-hidden="true">·</span>
-                  <span>eBay sold ({settings.ebayLookbackDays}d)</span>
+                  <span>Google Image Search (no Mercari)</span>
                   <span aria-hidden="true">·</span>
                   <span>Auto-flags Chasers</span>
                 </div>
@@ -1401,7 +1401,7 @@ export default function App() {
                   {sessionMetrics.topFinds.length === 0 ? (
                     <p className="mt-2.5 text-xs text-[var(--muted-foreground)]">
                       {sessionMetrics.isScanning || sessionMetrics.verifyingCount > 0
-                        ? `Scanning board and checking eBay sold sales (last ${settings.ebayLookbackDays}d)...`
+                        ? 'Scanning board and matching pins via Google Image Search...'
                         : `No $${settings.goodMinUsd}+ finds or chasers detected yet. Tap any pin marker on the photo to inspect or run a live Re-Query.`}
                     </p>
                   ) : (

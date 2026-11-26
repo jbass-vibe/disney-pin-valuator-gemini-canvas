@@ -12,7 +12,7 @@ const CACHE_DIR = path.resolve(process.cwd(), 'data');
 const CACHE_FILE = path.join(CACHE_DIR, 'pin-price-cache.json');
 const MAX_CACHE_ENTRIES = 2000;
 const STALE_THRESHOLD_DAYS = 30;
-const CACHE_SCHEMA_VERSION = 3; // v3: eBay-only sold comps + chaserStatus + high-res + reference image comparison
+const CACHE_SCHEMA_VERSION = 4; // v4: Google Image Search valuation (Mercari excluded; eBay lookups commented out)
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
 const GENERIC_PHRASES = new Set([
@@ -257,7 +257,8 @@ class PinPriceCache {
     }
 
     const lookbackDays = clampEbayLookbackDays(options.ebayLookbackDays);
-    const cacheKey = `${key}|ebay_${lookbackDays}d`;
+    // [EBAY_DISABLED] const cacheKey = `${key}|ebay_${lookbackDays}d`;
+    const cacheKey = `${key}|gimg_v1`;
     const record = this.entries.get(cacheKey);
     if (!record || record.schemaVersion !== CACHE_SCHEMA_VERSION) {
       return { hit: false };
@@ -323,7 +324,8 @@ class PinPriceCache {
   ): PinValuation {
     const baseKey = buildCompositeCacheKey(slots);
     const lookbackDays = clampEbayLookbackDays(valuation.ebayLookbackDays);
-    const cacheKey = baseKey ? `${baseKey}|ebay_${lookbackDays}d` : null;
+    // [EBAY_DISABLED] const cacheKey = baseKey ? `${baseKey}|ebay_${lookbackDays}d` : null;
+    const cacheKey = baseKey ? `${baseKey}|gimg_v1` : null;
     const normalizedValuation: PinValuation = {
       ...valuation,
       compositeKey: cacheKey,

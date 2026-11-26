@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, RefreshCw } from 'lucide-react';
 import {
-  clampEbayLookbackDays,
+  // [EBAY_DISABLED] clampEbayLookbackDays,
   type CacheStatsResponse,
   type UserSettings,
 } from '../shared/contracts.ts';
 import { apiGetCacheStats } from '../utils/scanApi.ts';
 
-const EBAY_LOOKBACK_PRESETS = [30, 60, 90, 180] as const;
+// [EBAY_DISABLED] const EBAY_LOOKBACK_PRESETS = [30, 60, 90, 180] as const;
 
 interface SettingsPanelProps {
   settings: UserSettings;
@@ -77,10 +77,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   return (
     <div className="mx-auto grid max-w-5xl gap-6 lg:grid-cols-2">
-      {/* Value Tiers & eBay Sold Lookback */}
+      {/* Value Tiers & Pricing Source */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
         <h2 className="font-display text-lg font-bold text-[var(--foreground)]">
-          Trade Value Tiers &amp; eBay Lookback
+          Trade Value Tiers
         </h2>
         <p className="mt-1 text-sm text-[var(--muted-foreground)]">
           Tier changes re-color active overlays immediately. Chasers &amp; Super Chasers are always highlighted even below thresholds.
@@ -150,6 +150,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
           <div className="border-t border-[var(--border)] pt-5">
             <div className="flex items-center justify-between gap-2 text-sm">
+              <span className="font-semibold text-[var(--foreground)]">
+                Valuation Source
+              </span>
+              <span className="font-mono-tabular text-xs font-bold text-[var(--primary)]">
+                Google Image Search
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-[var(--muted-foreground)]">
+              Pin matching and pricing use Google Image Search visual matches and collector databases. Mercari data is strictly excluded (eBay lookups temporarily paused).
+            </p>
+            {/* [EBAY_DISABLED] Keeping eBay Sold Lookback Window UI intact for later re-enabling:
+            <div className="flex items-center justify-between gap-2 text-sm">
               <label
                 htmlFor="ebay-lookback-input"
                 className="font-semibold text-[var(--foreground)]"
@@ -205,6 +217,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 <span className="text-xs text-[var(--muted-foreground)]">days</span>
               </div>
             </div>
+            */}
           </div>
         </div>
       </section>
@@ -225,7 +238,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 Verify all pins on board (High Recall)
               </span>
               <span className="block text-xs text-[var(--muted-foreground)]">
-                Prices every located pin best-first with dedicated eBay search (stop anytime). Turn off for faster top-priority scans.
+                Prices every located pin best-first with Google Image Search (stop anytime). Turn off for faster top-priority scans.
               </span>
             </div>
             <input
