@@ -1,0 +1,6 @@
+{
+  "name": "PinScout",
+  "description": "Fast Disneyland pin value scanner with zoomable photo overlays, two-stage AI pricing, scrapper risk alerts, and shared market caching.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

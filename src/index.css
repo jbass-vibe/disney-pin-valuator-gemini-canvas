@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+:root {
+  --background: #F8F7F4;
+  --surface: #FFFFFF;
+  --surface-muted: #EFECE6;
+  --foreground: #111318;
+  --muted-foreground: #575C68;
+  --border: #E2DFD7;
+  --primary: #1D4ED8;
+  --primary-foreground: #FFFFFF;
+  --grail: #B45309;
+  --grail-bright: #F59E0B;
+  --good: #047857;
+  --good-bright: #10B981;
+  --scrapper: #DC2626;
+  --stale: #C2410C;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Bricolage Grotesque", system-ui, -apple-system, sans-serif;
+    text-wrap: balance;
+  }
+
+  .font-mono-tabular {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Smooth scanline animation during active Stage 1 board scan */
+@keyframes scanSweep {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.75;
+  }
+  85% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateY(400%);
+    opacity: 0;
+  }
+}
+
+.scan-sweep {
+  animation: scanSweep 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scan-sweep {
+    animation: none;
+  }
+}
