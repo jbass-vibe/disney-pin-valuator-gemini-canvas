@@ -253,7 +253,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               Launch in Gemini Canvas (Zero API Keys)
             </h2>
             <p className="mt-1 max-w-2xl text-sm text-[var(--muted-foreground)]">
-              Export the lightweight single-file HTML bundle (&lt;25 KB, zero Babel/CDNs) to run PinScout inside <strong>gemini.google.com</strong> Canvas on your own Gemini account and share a <code className="font-mono-tabular text-xs">g.co/gemini/share/...</code> link with friends.
+              Export the lightweight single-file HTML bundle (&lt;75 KB, zero Babel/CDNs, built-in redacted debug log export) to run PinScout inside <strong>gemini.google.com</strong> Canvas on your own Gemini account and share a <code className="font-mono-tabular text-xs">g.co/gemini/share/...</code> link with friends.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">

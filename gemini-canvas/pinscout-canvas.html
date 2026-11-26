@@ -148,13 +148,191 @@
 /* Gemini Canvas 1P runtime proxy pattern: leave empty inside gemini.google.com Canvas */
 const apiKey = "";
 
+const BUNDLE_VERSION = "pinscout-canvas-1.2.0";
 const SETTINGS_KEY = "pinscout_canvas_settings_v1";
 const HISTORY_KEY = "pinscout_canvas_history_v1";
 const CACHE_KEY = "pinscout_canvas_price_cache_v1";
+const LOG_KEY = "pinscout_canvas_diag_logs_v1";
+const MAX_LOGS = 220;
+const BOOT_TS = Date.now();
 const MS_DAY = 86400000;
 const STALE_DAYS = 30;
 const GENERIC = new Set(["unknown","none","n/a","na","disney","disney pin","enamel pin","mickey","mickey mouse","minnie","stitch","princess","villain","castle","character","generic","pin"]);
 const RARITY_CUES = new Set(["le_text","limited_edition","pin_on_pin","hinged","spinner","slider","jumbo","loungefly","wdi_dec","dssh","cast_exclusive","3d_sculpted","stained_glass"]);
+
+let logSeq = 0;
+let traceSeq = 0;
+const diagLogs = (() => {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(LOG_KEY) || "[]");
+    if (Array.isArray(saved)) { logSeq = saved.length; return saved.slice(-MAX_LOGS); }
+  } catch {}
+  return [];
+})();
+
+function scrubValue(val, depth = 0) {
+  if (val == null || typeof val === "number" || typeof val === "boolean") return val;
+  if (typeof val === "string") {
+    let s = val.replace(/([?&]key=)[^&\s"']+/gi, "$1[REDACTED]").replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]").replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_KEY]");
+    if (s.startsWith("data:image/")) return `[image_data_url len=${s.length}]`;
+    return s.length > 420 ? `${s.slice(0, 420)}…(len=${s.length})` : s;
+  }
+  if (depth >= 3) return "[nested]";
+  if (Array.isArray(val)) return val.slice(0, 20).map(v => scrubValue(v, depth + 1));
+  if (typeof val === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(val).slice(0, 24)) {
+      if (/base64|dataUrl|apiKey|token|authorization/i.test(k) && typeof v === "string" && v.length > 48) {
+        out[k] = `[omitted len=${v.length}]`;
+      } else {
+        out[k] = scrubValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(val);
+}
+
+function logEvent(level, scope, event, data) {
+  const entry = {
+    seq: ++logSeq,
+    ts: new Date().toISOString(),
+    tMs: Date.now() - BOOT_TS,
+    level,
+    scope,
+    event,
+    ...(data !== undefined ? { data: scrubValue(data) } : {})
+  };
+  diagLogs.push(entry);
+  if (diagLogs.length > MAX_LOGS) diagLogs.splice(0, diagLogs.length - MAX_LOGS);
+  try { sessionStorage.setItem(LOG_KEY, JSON.stringify(diagLogs)); } catch {}
+  const fn = level === "error" ? console.error : level === "warn" ? console.warn : console.info;
+  try { fn(`[PinScout:${scope}] ${event}`, entry.data ?? ""); } catch {}
+  return entry;
+}
+
+function testStorage(store) {
+  try { const k = "__ps_t__"; store.setItem(k, "1"); store.removeItem(k); return true; } catch { return false; }
+}
+
+function buildDiagnosticBundle() {
+  let inIframe = false, origin = "unknown";
+  try { inIframe = window.self !== window.top; } catch { inIframe = true; }
+  try { origin = location.origin || location.protocol; } catch {}
+  const counts = { total: diagLogs.length, info: 0, warn: 0, error: 0 };
+  for (const l of diagLogs) { if (counts[l.level] !== undefined) counts[l.level]++; }
+  const sess = state.session ? {
+    id: state.session.id,
+    title: state.session.title,
+    photoCount: state.session.photos.length,
+    photos: state.session.photos.map(p => ({
+      photoId: p.photoId,
+      dims: `${p.naturalWidth}x${p.naturalHeight}`,
+      triageStatus: p.triageStatus,
+      triageError: p.triageError || null,
+      pinCount: p.pins.length,
+      verified: p.pins.filter(x => x.verificationStatus === "verified").length,
+      cached: p.pins.filter(x => x.verificationStatus === "cached").length,
+      errors: p.pins.filter(x => x.verificationStatus === "error").map(x => ({ pinId: x.pinId, msg: x.errorMessage }))
+    }))
+  } : null;
+  return {
+    schema: "pinscout-canvas-diagnostic-v1",
+    bundleVersion: BUNDLE_VERSION,
+    exportedAt: new Date().toISOString(),
+    uptimeMs: Date.now() - BOOT_TS,
+    env: {
+      inIframe,
+      origin,
+      isSecureContext: Boolean(window.isSecureContext),
+      online: navigator.onLine,
+      userAgent: navigator.userAgent,
+      viewport: `${window.innerWidth}x${window.innerHeight}`,
+      dpr: window.devicePixelRatio || 1,
+      maxTouchPoints: navigator.maxTouchPoints || 0,
+      localStorageOk: testStorage(window.localStorage),
+      sessionStorageOk: testStorage(window.sessionStorage),
+      clipboardApi: Boolean(navigator.clipboard?.writeText),
+      apiKeyConfigured: Boolean(apiKey)
+    },
+    stateSummary: {
+      tab: state.tab,
+      zoom: state.zoom,
+      currentError: state.error || null,
+      cacheEntries: Object.keys(loadCacheMap()).length,
+      historyCount: state.history.length,
+      settings: state.settings,
+      activeSession: sess
+    },
+    counts,
+    logs: diagLogs
+  };
+}
+
+function formatDiagnosticPaste() {
+  return "```json\n" + JSON.stringify(buildDiagnosticBundle(), null, 2) + "\n```";
+}
+
+async function copyDiagnosticLog() {
+  const payload = formatDiagnosticPaste();
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(payload);
+      state.logFeedback = "Copied debug log to clipboard — paste it in AI Studio chat.";
+      render();
+      setTimeout(() => { state.logFeedback = ""; render(); }, 3500);
+      return true;
+    }
+  } catch (e) {
+    logEvent("warn", "diag", "clipboard_api_blocked", { msg: e?.message });
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = payload;
+    ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0";
+    document.body.appendChild(ta);
+    ta.focus(); ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (ok) {
+      state.logFeedback = "Copied debug log — paste it in AI Studio chat.";
+      render();
+      setTimeout(() => { state.logFeedback = ""; render(); }, 3500);
+      return true;
+    }
+  } catch (e) {
+    logEvent("warn", "diag", "exec_command_copy_failed", { msg: e?.message });
+  }
+  state.tab = "settings";
+  state.showRawLogs = true;
+  state.logFeedback = "Clipboard blocked by iframe — tap Select All below and copy manually.";
+  render();
+  return false;
+}
+
+function downloadDiagnosticLog() {
+  const json = JSON.stringify(buildDiagnosticBundle(), null, 2);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `pinscout-canvas-logs-${stamp}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  state.logFeedback = `Downloaded pinscout-canvas-logs-${stamp}.json`;
+  render();
+}
+
+window.addEventListener("error", e => {
+  logEvent("error", "runtime", "window_error", { msg: e.message, file: e.filename, line: e.lineno, col: e.colno, stack: e.error?.stack });
+});
+window.addEventListener("unhandledrejection", e => {
+  const r = e.reason;
+  logEvent("error", "runtime", "unhandled_rejection", { msg: r?.message || String(r), stack: r?.stack });
+});
+window.__PINSCOUT_LOGS__ = diagLogs;
+window.exportPinScoutLogs = () => JSON.stringify(buildDiagnosticBundle(), null, 2);
 
 const state = {
   tab: "scan",
@@ -171,9 +349,13 @@ const state = {
   showClue: false,
   userHint: "",
   widerCrop: false,
+  showRawLogs: false,
+  logFeedback: "",
   fullRes: new Map(),
   triageCache: new Map()
 };
+
+logEvent("info", "boot", "app_initialized", { version: BUNDLE_VERSION, restoredLogs: diagLogs.length });
 
 function loadSettings() {
   try {
@@ -224,68 +406,120 @@ function buildCompositeKey(slots) {
 function loadCacheMap() { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}"); } catch { return {}; } }
 function lookupCache(slots, cues, forceRefresh) {
   const key = buildCompositeKey(slots);
-  if (!key) return { hit: false };
+  if (!key) return { hit: false, reason: "unspecific_key" };
   const map = loadCacheMap();
   const rec = map[key];
-  if (!rec) return { hit: false };
+  if (!rec) return { hit: false, reason: "miss" };
   const ageDays = Math.max(0, Math.floor((Date.now() - Date.parse(rec.verifiedAt)) / MS_DAY));
   const isStale = ageDays > STALE_DAYS;
-  if (forceRefresh || (state.settings.autoRefreshOver30Days && isStale)) return { hit: false };
+  if (forceRefresh) return { hit: false, reason: "forced_refresh" };
+  if (state.settings.autoRefreshOver30Days && isStale) return { hit: false, reason: "auto_refresh_stale_30d" };
   const hasCue = (cues||[]).some(c => RARITY_CUES.has(norm(c).replace(/\s+/g,"_")));
-  if (hasCue && rec.estimatedMedianUsd < 15) return { hit: false };
+  if (hasCue && rec.estimatedMedianUsd < 15) return { hit: false, reason: "rarity_cue_conflict" };
   return { hit: true, valuation: { ...rec, ageDays, isStaleOver30Days: isStale, fromCache: true } };
 }
 function saveCache(slots, val) {
   const key = buildCompositeKey(slots);
-  if (!key || val.confidence !== "high" || !val.sources?.length || val.estimatedMedianUsd <= 0) return { ...val, compositeKey: key };
+  if (!key || val.confidence !== "high" || !val.sources?.length || val.estimatedMedianUsd <= 0) {
+    logEvent("info", "cache", "save_skipped", { hasKey: Boolean(key), confidence: val.confidence, sources: val.sources?.length || 0, mode: val.pricingMode });
+    return { ...val, compositeKey: key };
+  }
   const map = loadCacheMap();
   map[key] = { ...val, compositeKey: key, fromCache: true, ageDays: 0, isStaleOver30Days: false };
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify(map)); } catch {}
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(map)); logEvent("info", "cache", "save_written", { key }); }
+  catch (e) { logEvent("warn", "cache", "save_storage_failed", { msg: e?.message }); }
   return { ...val, compositeKey: key, ageDays: 0, isStaleOver30Days: false };
 }
 function invalidateCache(key) {
   if (!key) return;
   const map = loadCacheMap();
   delete map[key];
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify(map)); } catch {}
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(map)); logEvent("info", "cache", "invalidated", { key }); } catch {}
 }
 
 function esc(s) { return String(s??"").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch])); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
-async function callGemini(bodyBuilder) {
+async function callGemini(bodyBuilder, opName = "generate") {
+  const traceId = `tr-${++traceSeq}`;
   const attempts = [
     { model: "gemini-4-hydrogen", fallback: false, wait: 0 },
     { model: "gemini-4-hydrogen", fallback: false, wait: 750 + Math.random()*350 },
-    { model: "gemini-3.1-flash-lite", fallback: true, wait: 1100 + Math.random()*400 },
-    { model: "gemini-3.1-flash-lite", fallback: true, wait: 1600 + Math.random()*450 }
+    { model: "gemini-3.1-flash-lite", fallback: true, wait: 1000 + Math.random()*350 },
+    { model: "gemini-2.5-flash", fallback: true, wait: 500 + Math.random()*250 }
   ];
-  let lastMsg = "Could not reach Gemini.";
+  let lastMsg = "Could not reach Gemini.", lastQuota = false;
+  const tried = new Set();
   for (let i = 0; i < attempts.length; i++) {
     const a = attempts[i];
+    if (lastQuota && tried.has(a.model)) continue;
     if (a.wait) await sleep(a.wait);
+    tried.add(a.model);
+    const payload = bodyBuilder(a.fallback);
+    const bodyStr = JSON.stringify(payload);
+    const parts = payload?.contents?.[0]?.parts || [];
+    const imgCount = parts.filter(p => p.inlineData).length;
+    const hasSearch = Array.isArray(payload?.tools) && payload.tools.some(t => t.googleSearch);
+    const hasSchema = Boolean(payload?.generationConfig?.responseSchema);
+    const t0 = Date.now();
+    logEvent("info", "gemini", "request_attempt", {
+      traceId, op: opName, attempt: i + 1, model: a.model, fallback: a.fallback,
+      hasSearch, hasSchema, imgCount, payloadBytes: bodyStr.length
+    });
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${a.model}:generateContent${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ""}`;
     try {
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(bodyBuilder(a.fallback))
+        body: bodyStr
       });
-      if (res.ok) return await res.json();
-      const errJson = await res.json().catch(() => ({}));
+      const ms = Date.now() - t0;
+      if (res.ok) {
+        const json = await res.json();
+        const cand = json?.candidates?.[0];
+        logEvent("info", "gemini", "response_ok", {
+          traceId, op: opName, model: a.model, status: res.status, ms,
+          finishReason: cand?.finishReason || null,
+          blockReason: json?.promptFeedback?.blockReason || null,
+          textLen: extractText(json).length,
+          groundingChunks: cand?.groundingMetadata?.groundingChunks?.length || 0,
+          usage: json?.usageMetadata || null
+        });
+        return json;
+      }
+      const rawErrText = await res.text().catch(() => "");
+      let errJson = {};
+      try { errJson = JSON.parse(rawErrText); } catch {}
       const code = res.status;
-      if (code === 429 || code === 503 || code >= 500) {
+      lastQuota = code === 429;
+      logEvent("warn", "gemini", "response_http_error", {
+        traceId, op: opName, attempt: i + 1, model: a.model, status: code, ms,
+        errCode: errJson?.error?.code, errStatus: errJson?.error?.status,
+        errMsg: errJson?.error?.message || rawErrText.slice(0, 320)
+      });
+      if (code === 400 || code === 404 || code === 429 || code === 503 || code >= 500) {
         lastMsg = code === 429
-          ? "Rate limit reached briefly. Wait a few seconds and tap Retry."
+          ? "Rate or quota limit reached briefly. Wait a few seconds and tap Retry."
           : "Gemini is experiencing a temporary traffic spike. Tap Retry Scan to try again.";
         continue;
       }
-      throw new Error(errJson?.error?.message || `Gemini request failed (${code})`);
+      const err = new Error(errJson?.error?.message || `Gemini request failed (${code})`);
+      err.isQuota = lastQuota;
+      throw err;
     } catch (e) {
-      if (i === attempts.length - 1) throw new Error(lastMsg || e.message);
+      if (e.isQuota !== undefined) throw e;
+      const ms = Date.now() - t0;
+      logEvent("error", "gemini", "request_network_error", {
+        traceId, op: opName, attempt: i + 1, model: a.model, ms,
+        name: e?.name, msg: e?.message || String(e)
+      });
+      if (i === attempts.length - 1) {
+        const out = new Error(lastMsg || e.message); out.isQuota = lastQuota; throw out;
+      }
     }
   }
-  throw new Error(lastMsg);
+  logEvent("error", "gemini", "request_exhausted", { traceId, op: opName, lastQuota, lastMsg });
+  const out = new Error(lastMsg); out.isQuota = lastQuota; throw out;
 }
 
 function extractText(data) { return data?.candidates?.[0]?.content?.parts?.map(p => p.text||"").join("") || ""; }
@@ -318,12 +552,23 @@ function scaleJpeg(img, maxEdge, q) {
   return { dataUrl, base64: dataUrl.split(",")[1] || "" };
 }
 async function prepareFile(file) {
-  const raw = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsDataURL(file); });
+  const t0 = Date.now();
+  logEvent("info", "image", "prepare_start", { name: file.name, type: file.type, bytes: file.size });
+  const raw = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(new Error("FileReader failed")); r.readAsDataURL(file); });
   const img = await loadImg(raw);
+  const full = scaleJpeg(img, 2400, 0.92);
+  const triage = scaleJpeg(img, 1280, 0.82);
+  const prev = scaleJpeg(img, 1024, 0.78);
+  logEvent("info", "image", "prepare_done", {
+    natural: `${img.naturalWidth}x${img.naturalHeight}`,
+    triageB64Len: triage.base64.length,
+    previewLen: prev.dataUrl.length,
+    ms: Date.now() - t0
+  });
   return {
-    fullRes: scaleJpeg(img, 2400, 0.92).dataUrl,
-    triageBase64: scaleJpeg(img, 1280, 0.82).base64,
-    previewDataUrl: scaleJpeg(img, 1024, 0.78).dataUrl,
+    fullRes: full.dataUrl,
+    triageBase64: triage.base64,
+    previewDataUrl: prev.dataUrl,
     w: img.naturalWidth, h: img.naturalHeight
   };
 }
@@ -365,6 +610,7 @@ async function runTriage(photoId, base64) {
     "Include rarityCues from: le_text, limited_edition, pin_on_pin, hinged, spinner, slider, jumbo, loungefly, wdi_dec, dssh, cast_exclusive, 3d_sculpted, stained_glass.",
     "Mark up to 6 highest-potential pins as triagePriority='candidate'; mark others 'common'."
   ].join("\n");
+  const t0 = Date.now();
   const data = await callGemini((fallback) => ({
     contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: base64 } }, { text: prompt }] }],
     generationConfig: {
@@ -399,9 +645,16 @@ async function runTriage(photoId, base64) {
         required: ["pins"]
       }
     }
-  }));
-  const parsed = JSON.parse(extractText(data) || '{"pins":[]}');
-  return (parsed.pins || []).map((item, i) => ({
+  }), "stage1_triage");
+  const rawTxt = extractText(data);
+  let parsed;
+  try {
+    parsed = JSON.parse(rawTxt || '{"pins":[]}');
+  } catch (e) {
+    logEvent("error", "stage1", "json_parse_failed", { msg: e?.message, preview: rawTxt.slice(0, 320) });
+    throw new Error("Stage 1 returned malformed JSON. Tap Retry Scan.");
+  }
+  const pins = (parsed.pins || []).map((item, i) => ({
     pinId: `${photoId}-pin-${i+1}`,
     photoId,
     box2d: item.box2d.map((n, idx) => idx < 2 ? Math.max(0, Math.min(990, Math.round(n))) : Math.max(10, Math.min(1000, Math.round(n)))),
@@ -412,38 +665,28 @@ async function runTriage(photoId, base64) {
     triageReason: item.triageReason || "",
     verificationStatus: "idle"
   }));
+  const candCount = pins.filter(p => p.triagePriority === "candidate").length;
+  logEvent("info", "stage1", "triage_done", { photoId, totalPins: pins.length, candidates: candCount, ms: Date.now() - t0 });
+  return pins;
 }
 
-async function verifyCropLive(cropBase64, hintText, isDeep) {
-  const prompt = [
-    "You are an expert Disneyland collectible enamel pin appraiser.",
-    "Use Google Search to find REAL recent sold/completed secondary-market prices (eBay sold, Mercari sold, PinPics). Ignore inflated unsold asking prices.",
-    hintText ? `Clue: ${hintText}` : "",
-    "Respond ONLY with a ```json block:",
-    '{"pinTitle":"","seriesOrEdition":"","identitySlots":{"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":""},"estimatedLowUsd":10,"estimatedMedianUsd":15,"estimatedHighUsd":22,"confidence":"high|medium|low","scrapperRisk":"low|elevated|high","scrapperCheckTips":["","",""],"pricingSummary":""}'
-  ].filter(Boolean).join("\n");
-
-  const data = await callGemini((fallback) => ({
-    contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: cropBase64 } }, { text: prompt }] }],
-    tools: [{ googleSearch: {} }],
-    generationConfig: fallback ? {} : { thinkingConfig: { thinkingLevel: isDeep ? "MEDIUM" : "LOW" } }
-  }));
-  const parsed = extractJson(extractText(data));
-  if (!parsed) throw new Error("Could not parse live valuation response.");
-  const sources = extractSources(data);
+function buildValObj(parsed, sources, pricingMode) {
   const low = Number(parsed.estimatedLowUsd) || 5;
   const med = Number(parsed.estimatedMedianUsd) || Math.max(low, 8);
   const high = Number(parsed.estimatedHighUsd) || Math.max(med, 12);
+  let conf = parsed.confidence || "medium";
+  if (pricingMode === "vision_estimate" && conf === "high") conf = "medium";
   const val = {
     pinTitle: parsed.pinTitle || "Collectible Pin",
     seriesOrEdition: parsed.seriesOrEdition || "Unverified Series",
     estimatedLowUsd: Math.min(low, med),
     estimatedMedianUsd: med,
     estimatedHighUsd: Math.max(high, med),
-    confidence: parsed.confidence || "medium",
+    confidence: conf,
     scrapperRisk: parsed.scrapperRisk || "low",
     scrapperCheckTips: Array.isArray(parsed.scrapperCheckTips) ? parsed.scrapperCheckTips.slice(0, 3) : [],
     pricingSummary: parsed.pricingSummary || "",
+    pricingMode,
     sources,
     verifiedAt: new Date().toISOString(),
     ageDays: 0,
@@ -453,11 +696,102 @@ async function verifyCropLive(cropBase64, hintText, isDeep) {
   return saveCache(parsed.identitySlots || {}, val);
 }
 
+async function verifyCropLive(cropBase64, hintText, isDeep) {
+  const op = isDeep ? "requery_pin" : "stage2_single";
+  const makePrompt = (withSearch) => [
+    "You are an expert Disneyland collectible enamel pin appraiser.",
+    withSearch
+      ? "Use Google Search to find REAL recent sold/completed secondary-market prices (eBay sold, Mercari sold, PinPics). Ignore inflated unsold asking prices."
+      : "Estimate a realistic conservative secondary-market sold price range from the pin pixels and Disney collector edition cues (note in pricingSummary that this is a visual estimate without live web search).",
+    hintText ? `Clue: ${hintText}` : "",
+    "Respond ONLY with a ```json block:",
+    '{"pinTitle":"","seriesOrEdition":"","identitySlots":{"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":""},"estimatedLowUsd":10,"estimatedMedianUsd":15,"estimatedHighUsd":22,"confidence":"high|medium|low","scrapperRisk":"low|elevated|high","scrapperCheckTips":["","",""],"pricingSummary":""}'
+  ].filter(Boolean).join("\n");
+
+  let data, mode = "live_search";
+  try {
+    data = await callGemini((fallback) => ({
+      contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: cropBase64 } }, { text: makePrompt(true) }] }],
+      tools: [{ googleSearch: {} }],
+      generationConfig: fallback ? {} : { thinkingConfig: { thinkingLevel: isDeep ? "MEDIUM" : "LOW" } }
+    }), `${op}_search`);
+  } catch (e) {
+    if (!e.isQuota) throw e;
+    logEvent("warn", "stage2", "search_quota_fallback_vision", { op });
+    mode = "vision_estimate";
+    data = await callGemini((fallback) => ({
+      contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: cropBase64 } }, { text: makePrompt(false) }] }],
+      generationConfig: { ...(fallback ? {} : { thinkingConfig: { thinkingLevel: isDeep ? "MEDIUM" : "LOW" } }), responseMimeType: "application/json" }
+    }), `${op}_vision`);
+  }
+  const rawTxt = extractText(data);
+  const parsed = extractJson(rawTxt);
+  if (!parsed) {
+    logEvent("error", "stage2", "single_parse_failed", { op, mode, preview: rawTxt.slice(0, 320) });
+    throw new Error("Could not parse valuation response.");
+  }
+  return buildValObj(parsed, mode === "live_search" ? extractSources(data) : [], mode);
+}
+
+async function verifyBatchLive(items) {
+  if (items.length === 1) return new Map([[items[0].pin.pinId, await verifyCropLive(items[0].cropBase64, `${items[0].pin.visualLabel} (${items[0].pin.identitySlots?.seriesOrMaker||""})`, false)]]);
+  const makeParts = (withSearch) => [
+    ...items.flatMap((it, idx) => [
+      { text: `PIN #${idx+1} (pinId="${it.pin.pinId}"): guess="${it.pin.visualLabel}", series="${it.pin.identitySlots?.seriesOrMaker||"unknown"}"` },
+      { inlineData: { mimeType: "image/jpeg", data: it.cropBase64 } }
+    ]),
+    { text: [
+      `Appraise these ${items.length} Disneyland enamel pins.`,
+      withSearch ? "Use Google Search for real sold prices (eBay/Mercari sold)." : "Estimate realistic conservative sold ranges visually (note in pricingSummary that this is a visual estimate).",
+      'Respond ONLY with ```json: {"valuations":[{"pinId":"","pinTitle":"","seriesOrEdition":"","identitySlots":{"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":""},"estimatedLowUsd":10,"estimatedMedianUsd":15,"estimatedHighUsd":22,"confidence":"high|medium|low","scrapperRisk":"low|elevated|high","scrapperCheckTips":["",""],"pricingSummary":""}]}'
+    ].join("\n") }
+  ];
+  let data, mode = "live_search";
+  try {
+    data = await callGemini((fallback) => ({
+      contents: [{ parts: makeParts(true) }],
+      tools: [{ googleSearch: {} }],
+      generationConfig: fallback ? {} : { thinkingConfig: { thinkingLevel: "LOW" } }
+    }), "stage2_batch_search");
+  } catch (e) {
+    if (!e.isQuota) throw e;
+    logEvent("warn", "stage2", "batch_search_quota_fallback_vision", { count: items.length });
+    mode = "vision_estimate";
+    data = await callGemini((fallback) => ({
+      contents: [{ parts: makeParts(false) }],
+      generationConfig: { ...(fallback ? {} : { thinkingConfig: { thinkingLevel: "LOW" } }), responseMimeType: "application/json" }
+    }), "stage2_batch_vision");
+  }
+  const rawTxt = extractText(data);
+  const parsed = extractJson(rawTxt);
+  const list = Array.isArray(parsed?.valuations) ? parsed.valuations : [];
+  if (!list.length) {
+    logEvent("warn", "stage2", "batch_empty_or_unparsed", { mode, expected: items.length, preview: rawTxt.slice(0, 320) });
+  }
+  const srcs = mode === "live_search" ? extractSources(data) : [];
+  const out = new Map();
+  list.forEach((rec, idx) => {
+    const it = items.find(x => x.pin.pinId === rec.pinId) || items[idx];
+    if (it && !out.has(it.pin.pinId)) out.set(it.pin.pinId, buildValObj(rec, srcs, mode));
+  });
+  logEvent("info", "stage2", "batch_chunk_done", { mode, expected: items.length, matched: out.size, sources: srcs.length });
+  return out;
+}
+
 async function processPhotos(files, append = false) {
   if (!files || !files.length) return;
   state.error = ""; state.tab = "scan";
   const picked = Array.from(files).slice(0, 6);
-  const prepared = await Promise.all(picked.map(async f => ({ name: f.name || "Pin Board", p: await prepareFile(f) })));
+  logEvent("info", "pipeline", "photos_selected", { count: picked.length, append });
+  let prepared;
+  try {
+    prepared = await Promise.all(picked.map(async f => ({ name: f.name || "Pin Board", p: await prepareFile(f) })));
+  } catch (e) {
+    logEvent("error", "image", "prepare_failed", { msg: e?.message });
+    state.error = e?.message || "Could not decode photo.";
+    render();
+    return;
+  }
   const newPhotos = prepared.map(({ name, p }) => {
     const photoId = `ph-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,6)}`;
     state.fullRes.set(photoId, p.fullRes);
@@ -487,6 +821,7 @@ async function scanSinglePhoto(photo) {
     const cands = pins.filter(p => p.triagePriority === "candidate");
     await verifyPinsBatch(cands, false);
   } catch (e) {
+    logEvent("error", "stage1", "scan_photo_failed", { photoId: photo.photoId, msg: e?.message });
     photo.triageStatus = "error"; photo.triageError = e.message; state.error = e.message; render();
   }
 }
@@ -494,40 +829,61 @@ async function scanSinglePhoto(photo) {
 async function verifyPinsBatch(pins, forceRefresh) {
   if (!pins.length) return;
   const queue = [];
+  let cacheHits = 0;
   for (const pin of pins) {
     const hit = lookupCache(pin.identitySlots, pin.rarityCues, forceRefresh);
     if (hit.hit) {
+      cacheHits++;
       pin.valuation = hit.valuation; pin.verificationStatus = "cached";
     } else {
+      if (hit.reason && hit.reason !== "miss") {
+        logEvent("info", "cache", "lookup_bypass", { pinId: pin.pinId, reason: hit.reason });
+      }
       pin.verificationStatus = "verifying";
       queue.push(pin);
     }
   }
+  logEvent("info", "stage2", "verify_start", { total: pins.length, cacheHits, uncached: queue.length, forceRefresh: Boolean(forceRefresh) });
   render();
-  let idx = 0;
-  async function worker(wIdx) {
-    if (wIdx > 0) await sleep(220);
-    while (idx < queue.length) {
-      const pin = queue[idx++];
-      try {
-        const src = state.fullRes.get(pin.photoId) || state.session.photos.find(p => p.photoId === pin.photoId)?.previewDataUrl;
-        const { cropDataUrl, cropBase64 } = await cropPin(src, pin.box2d, 0.16, 384);
-        pin.cropDataUrl = cropDataUrl;
-        pin.valuation = await verifyCropLive(cropBase64, `${pin.visualLabel} (${pin.identitySlots.seriesOrMaker||""})`, false);
-        pin.verificationStatus = "verified";
-      } catch (e) {
-        pin.verificationStatus = "error"; pin.errorMessage = e.message;
-      }
-      saveHistory(state.session); render();
-      await sleep(180);
+  const croppedQueue = [];
+  for (const pin of queue) {
+    try {
+      const src = state.fullRes.get(pin.photoId) || state.session.photos.find(p => p.photoId === pin.photoId)?.previewDataUrl;
+      const { cropDataUrl, cropBase64 } = await cropPin(src, pin.box2d, 0.16, 384);
+      pin.cropDataUrl = cropDataUrl;
+      croppedQueue.push({ pin, cropBase64 });
+    } catch (e) {
+      logEvent("error", "image", "crop_failed", { pinId: pin.pinId, box2d: pin.box2d, msg: e?.message });
+      pin.verificationStatus = "error"; pin.errorMessage = e.message;
     }
   }
-  await Promise.all([worker(0), ...(queue.length > 1 ? [worker(1)] : [])]);
+  for (let i = 0; i < croppedQueue.length; i += 3) {
+    const chunk = croppedQueue.slice(i, i + 3);
+    try {
+      const resMap = await verifyBatchLive(chunk);
+      for (const it of chunk) {
+        const val = resMap.get(it.pin.pinId);
+        if (val) { it.pin.valuation = val; it.pin.verificationStatus = "verified"; }
+        else {
+          logEvent("warn", "stage2", "pin_omitted_from_batch", { pinId: it.pin.pinId });
+          it.pin.verificationStatus = "error"; it.pin.errorMessage = "Pin omitted from batch response.";
+        }
+      }
+    } catch (e) {
+      logEvent("error", "stage2", "batch_chunk_failed", { pinIds: chunk.map(x => x.pin.pinId), msg: e?.message });
+      for (const it of chunk) { it.pin.verificationStatus = "error"; it.pin.errorMessage = e.message; }
+    }
+    saveHistory(state.session); render();
+  }
 }
 
 async function requeryPin(pin) {
   const src = state.fullRes.get(pin.photoId) || state.session.photos.find(p => p.photoId === pin.photoId)?.previewDataUrl;
-  if (!src) return;
+  if (!src) {
+    logEvent("warn", "requery", "missing_source_image", { pinId: pin.pinId });
+    return;
+  }
+  logEvent("info", "requery", "start", { pinId: pin.pinId, widerCrop: state.widerCrop, hasHint: Boolean(state.userHint.trim()) });
   pin.verificationStatus = "requerying"; pin.errorMessage = ""; render();
   try {
     const { cropDataUrl, cropBase64 } = await cropPin(src, pin.box2d, state.widerCrop ? 0.30 : 0.18, 512);
@@ -535,8 +891,10 @@ async function requeryPin(pin) {
     const hint = state.userHint.trim() || pin.valuation?.pinTitle || pin.visualLabel;
     pin.valuation = await verifyCropLive(cropBase64, hint, true);
     pin.verificationStatus = "verified";
+    logEvent("info", "requery", "done", { pinId: pin.pinId, median: pin.valuation?.estimatedMedianUsd, mode: pin.valuation?.pricingMode });
     saveHistory(state.session);
   } catch (e) {
+    logEvent("error", "requery", "failed", { pinId: pin.pinId, msg: e?.message });
     pin.verificationStatus = "error"; pin.errorMessage = e.message;
   }
   render();
@@ -551,20 +909,49 @@ function getSelectedPin() {
 function render() {
   document.querySelectorAll("[data-tab]").forEach(btn => btn.classList.toggle("active", btn.dataset.tab === state.tab));
   const app = document.getElementById("app");
-  let html = state.error ? `<div class="error-banner"><span>${esc(state.error)}</span><button class="btn-secondary" id="dismissErr" style="min-height:34px;padding:4px 10px">Dismiss</button></div>` : "";
+  let html = state.error ? `<div class="error-banner"><span>${esc(state.error)}</span><div style="display:flex;gap:6px;flex-shrink:0"><button class="btn-secondary" id="copyErrLog" style="min-height:34px;padding:4px 10px">Copy Debug Log</button><button class="btn-secondary" id="dismissErr" style="min-height:34px;padding:4px 10px">Dismiss</button></div></div>` : "";
+  if (state.logFeedback && state.tab !== "settings") {
+    html += `<div class="card" style="margin-bottom:14px;padding:10px 14px;font-size:12px;color:var(--primary);border-color:#BFDBFE;background:#EFF6FF">${esc(state.logFeedback)}</div>`;
+  }
 
   if (state.tab === "settings") {
     const cacheCount = Object.keys(loadCacheMap()).length;
-    html += `<div class="card" style="max-width:680px;margin:0 auto;display:grid;gap:18px">
-      <div><h2 style="margin:0 0 6px;font-size:20px">Trade Value Tiers & 30-Day Cache</h2><p style="margin:0;font-size:13px;color:var(--sub)">Thresholds re-tier active overlays instantly with zero tokens.</p></div>
-      <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Good Find Minimum</span><span class="mono">$${state.settings.goodMinUsd}+</span></div>
-      <input id="goodSlider" type="range" min="5" max="60" value="${state.settings.goodMinUsd}" style="width:100%" /></div>
-      <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Grail Minimum</span><span class="mono">$${state.settings.grailMinUsd}+</span></div>
-      <input id="grailSlider" type="range" min="15" max="150" step="5" value="${state.settings.grailMinUsd}" style="width:100%" /></div>
-      <label style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><input id="auto30" type="checkbox" ${state.settings.autoRefreshOver30Days?"checked":""}/> Auto-refresh cached prices older than 30 days</label>
-      <label style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><input id="showCommon" type="checkbox" ${state.settings.showCommonMarkers?"checked":""}/> Show dots on common pins (tap to verify live)</label>
-      <label style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><input id="showScrap" type="checkbox" ${state.settings.showScrapperBadges?"checked":""}/> Show scrapper check warnings</label>
-      <div style="border-top:1px solid var(--border);padding-top:12px;font-size:12px;color:var(--sub)">Local anti-overfit cache: <strong class="mono">${cacheCount}</strong> exact-key pins stored</div>
+    const errCount = diagLogs.filter(l => l.level === "error").length;
+    const warnCount = diagLogs.filter(l => l.level === "warn").length;
+    html += `<div style="max-width:680px;margin:0 auto;display:grid;gap:18px">
+      <div class="card" style="display:grid;gap:18px">
+        <div><h2 style="margin:0 0 6px;font-size:20px">Trade Value Tiers & 30-Day Cache</h2><p style="margin:0;font-size:13px;color:var(--sub)">Thresholds re-tier active overlays instantly with zero tokens.</p></div>
+        <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Good Find Minimum</span><span class="mono">$${state.settings.goodMinUsd}+</span></div>
+        <input id="goodSlider" type="range" min="5" max="60" value="${state.settings.goodMinUsd}" style="width:100%" /></div>
+        <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Grail Minimum</span><span class="mono">$${state.settings.grailMinUsd}+</span></div>
+        <input id="grailSlider" type="range" min="15" max="150" step="5" value="${state.settings.grailMinUsd}" style="width:100%" /></div>
+        <label style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><input id="auto30" type="checkbox" ${state.settings.autoRefreshOver30Days?"checked":""}/> Auto-refresh cached prices older than 30 days</label>
+        <label style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><input id="showCommon" type="checkbox" ${state.settings.showCommonMarkers?"checked":""}/> Show dots on common pins (tap to verify live)</label>
+        <label style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><input id="showScrap" type="checkbox" ${state.settings.showScrapperBadges?"checked":""}/> Show scrapper check warnings</label>
+        <div style="border-top:1px solid var(--border);padding-top:12px;font-size:12px;color:var(--sub)">Local anti-overfit cache: <strong class="mono">${cacheCount}</strong> exact-key pins stored</div>
+      </div>
+
+      <div class="card" style="display:grid;gap:14px">
+        <div>
+          <h2 style="margin:0 0 4px;font-size:18px">Diagnostics &amp; Debug Logs</h2>
+          <p style="margin:0;font-size:13px;color:var(--sub)">Export redacted Gemini Canvas execution logs (model failovers, HTTP codes, timings, and errors — never photos or keys) to paste back into AI Studio for debugging.</p>
+        </div>
+        <div class="mono" style="font-size:12px;color:var(--sub)">${diagLogs.length} events · ${errCount} errors · ${warnCount} warnings · ${BUNDLE_VERSION}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          <button type="button" class="btn-primary" id="copyDiagBtn">Copy Log Bundle</button>
+          <button type="button" class="btn-secondary" id="dlDiagBtn" style="min-height:40px">Download .json</button>
+          <button type="button" class="btn-secondary" id="toggleRawDiagBtn" style="min-height:40px">${state.showRawLogs?"Hide Raw Log":"Show Raw Log"}</button>
+          <button type="button" class="btn-secondary" id="clearDiagBtn" style="min-height:40px">Clear</button>
+        </div>
+        ${state.logFeedback ? `<div style="font-size:12px;font-weight:600;color:var(--primary)">${esc(state.logFeedback)}</div>` : ""}
+        ${state.showRawLogs ? `<div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <span style="font-size:12px;color:var(--sub)">Paste-ready JSON bundle</span>
+            <button type="button" id="selectRawDiagBtn" style="background:none;border:none;color:var(--primary);font-size:12px;font-weight:600">Select All</button>
+          </div>
+          <textarea id="rawDiagArea" readonly class="input mono" style="height:220px;font-size:11px;line-height:1.4;resize:vertical">${esc(formatDiagnosticPaste())}</textarea>
+        </div>` : ""}
+      </div>
     </div>`;
   } else if (state.tab === "history") {
     html += state.history.length === 0
@@ -645,11 +1032,12 @@ function render() {
       html += `<div class="inspector-sheet" id="sheetBackdrop"><div class="inspector-panel">
         <div class="grab"></div>
         <div style="display:flex;justify-content:space-between;align-items:start;gap:12px">
-          <div><div style="font-size:12px;font-weight:700;color:var(--primary)">${tierOf(sel).toUpperCase()}</div><h3 style="margin:4px 0">${esc(v?.pinTitle || sel.visualLabel)}</h3><div style="font-size:12px;color:var(--sub)">${esc(v?.seriesOrEdition || sel.identitySlots?.seriesOrMaker || "")} ${v ? `· ${esc(v.confidence)} confidence · ${v.fromCache?`Cached ${v.ageDays}d ago`:"Live Search"}`:""}</div></div>
+          ${sel.cropDataUrl ? `<img src="${sel.cropDataUrl}" style="width:68px;height:68px;border-radius:12px;background:#14161B;object-fit:contain;border:1px solid var(--border);flex-shrink:0"/>` : ""}
+          <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:700;color:var(--primary)">${tierOf(sel).toUpperCase()}</div><h3 style="margin:4px 0">${esc(v?.pinTitle || sel.visualLabel)}</h3><div style="font-size:12px;color:var(--sub)">${esc(v?.seriesOrEdition || sel.identitySlots?.seriesOrMaker || "")} ${v ? `· ${esc(v.confidence)} confidence · ${v.fromCache?`Cached ${v.ageDays}d ago`:v.pricingMode==="vision_estimate"?"Vision Estimate":"Live Search"}`:""}</div></div>
           <button class="btn-secondary" id="closeInsp" style="min-height:36px;padding:4px 10px">Close</button>
         </div>
         ${busy ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted);font-size:13px;font-weight:600">Checking high-res crop against live sold prices...</div>`
-          : sel.verificationStatus==="error" ? `<div class="warn-box" style="margin-top:14px">${esc(sel.errorMessage)}</div>`
+          : sel.verificationStatus==="error" ? `<div class="warn-box" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:8px"><span>${esc(sel.errorMessage)}</span><button type="button" class="btn-secondary" id="copyPinErrLog" style="min-height:32px;padding:4px 8px;font-size:11px">Copy Log</button></div>`
           : v ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted)"><div style="display:flex;justify-content:space-between;align-items:baseline"><span class="mono" style="font-size:24px;font-weight:800">$${Math.round(v.estimatedMedianUsd)}</span><span class="mono" style="font-size:13px">Range $${Math.round(v.estimatedLowUsd)}–$${Math.round(v.estimatedHighUsd)}</span></div><p style="margin:8px 0 0;font-size:12px;color:var(--sub)">${esc(v.pricingSummary)}</p></div>`
           : `<p style="margin-top:14px;font-size:12px;color:var(--sub)">Triaged as common. Tap Verify Price Live below to check sold comps.</p>`}
         ${v?.fromCache && v.isStaleOver30Days && !busy ? `<div class="stale-box" style="margin-top:12px"><span>Cached ${v.ageDays} days ago (&gt;30d)</span><button class="btn-primary" id="refreshOneBtn" style="min-height:34px;background:var(--stale)">Refresh Price</button></div>` : ""}
@@ -677,6 +1065,13 @@ function bindEvents() {
   document.getElementById("newScanBtn").onclick = () => { state.tab = "scan"; const f = document.getElementById("fileInput"); f.dataset.append=""; f.click(); };
   document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render(); });
   const de = document.getElementById("dismissErr"); if (de) de.onclick = () => { state.error = ""; render(); };
+  const cel = document.getElementById("copyErrLog"); if (cel) cel.onclick = () => copyDiagnosticLog();
+  const cpel = document.getElementById("copyPinErrLog"); if (cpel) cpel.onclick = () => copyDiagnosticLog();
+  const cdb = document.getElementById("copyDiagBtn"); if (cdb) cdb.onclick = () => copyDiagnosticLog();
+  const ddb = document.getElementById("dlDiagBtn"); if (ddb) ddb.onclick = () => downloadDiagnosticLog();
+  const trd = document.getElementById("toggleRawDiagBtn"); if (trd) trd.onclick = () => { state.showRawLogs = !state.showRawLogs; render(); };
+  const srd = document.getElementById("selectRawDiagBtn"); if (srd) srd.onclick = () => { const ta = document.getElementById("rawDiagArea"); if (ta) { ta.focus(); ta.select(); } };
+  const cld = document.getElementById("clearDiagBtn"); if (cld) cld.onclick = () => { diagLogs.length = 0; logSeq = 0; try { sessionStorage.removeItem(LOG_KEY); } catch {} state.logFeedback = "Cleared diagnostic logs."; logEvent("info", "diag", "logs_cleared"); render(); };
   const tp = document.getElementById("takePhotoBtn"); if (tp) tp.onclick = () => document.getElementById("camInput").click();
   const up = document.getElementById("uploadPhotoBtn"); if (up) up.onclick = () => { const f = document.getElementById("fileInput"); f.dataset.append=""; f.click(); };
   const aa = document.getElementById("addAngleBtn"); if (aa) aa.onclick = () => { const f = document.getElementById("fileInput"); f.dataset.append="1"; f.click(); };
@@ -692,7 +1087,15 @@ function bindEvents() {
   document.querySelectorAll(".open-hist").forEach(b => b.onclick = () => { const s = state.history.find(x => x.id === b.dataset.id); if (s) { state.session = s; state.activePhotoId = s.photos[0]?.photoId; state.selectedPinId = null; state.tab = "scan"; render(); } });
   document.querySelectorAll(".del-hist").forEach(b => b.onclick = () => { state.history = state.history.filter(x => x.id !== b.dataset.id); try { localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history)); } catch {} render(); });
   document.querySelectorAll("[data-photo]").forEach(b => b.onclick = () => { state.activePhotoId = b.dataset.photo; state.zoom = 1; state.tx = 0; state.ty = 0; render(); });
-  document.querySelectorAll("[data-pin]").forEach(b => b.onclick = e => { e.stopPropagation(); state.selectedPinId = b.dataset.pin; state.showClue = false; state.userHint = ""; render(); });
+  document.querySelectorAll("[data-pin]").forEach(b => b.onclick = async e => {
+    e.stopPropagation(); state.selectedPinId = b.dataset.pin; state.showClue = false; state.userHint = "";
+    const pin = getSelectedPin();
+    if (pin && !pin.cropDataUrl) {
+      const src = state.fullRes.get(pin.photoId) || state.session.photos.find(p => p.photoId === pin.photoId)?.previewDataUrl;
+      if (src) { try { pin.cropDataUrl = (await cropPin(src, pin.box2d, 0.16, 384)).cropDataUrl; } catch {} }
+    }
+    render();
+  });
   document.querySelectorAll("[data-focus]").forEach(b => b.onclick = () => {
     const pin = state.session.photos.flatMap(p=>p.pins).find(x=>x.pinId===b.dataset.focus);
     if (!pin) return;
@@ -704,11 +1107,36 @@ function bindEvents() {
 
   const vp = document.getElementById("viewport");
   if (vp) {
-    let drag = null, moved = 0;
+    const ptrs = new Map();
+    let drag = null, pinchDist = null, pinchZoom = 1, moved = 0;
     vp.onwheel = e => { e.preventDefault(); state.zoom = Math.max(1, Math.min(4, state.zoom * (1 - e.deltaY * 0.002))); if (state.zoom === 1) { state.tx = 0; state.ty = 0; } render(); };
-    vp.onpointerdown = e => { moved = 0; if (state.zoom > 1) drag = { x: e.clientX, y: e.clientY, tx: state.tx, ty: state.ty }; };
-    vp.onpointermove = e => { if (!drag) return; moved += Math.abs(e.movementX)+Math.abs(e.movementY); state.tx = drag.tx + (e.clientX - drag.x); state.ty = drag.ty + (e.clientY - drag.y); const tl = document.getElementById("tlayer"); if (tl) { tl.classList.add("dragging"); tl.style.transform = `translate3d(${state.tx}px,${state.ty}px,0) scale(${state.zoom})`; } };
-    vp.onpointerup = () => { if (drag && moved > 6) render(); drag = null; };
+    vp.onpointerdown = e => {
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0;
+      if (ptrs.size === 2) {
+        const a = Array.from(ptrs.values());
+        pinchDist = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y);
+        pinchZoom = state.zoom; drag = null;
+      } else if (ptrs.size === 1 && state.zoom > 1) {
+        drag = { x: e.clientX, y: e.clientY, tx: state.tx, ty: state.ty };
+      }
+    };
+    vp.onpointermove = e => {
+      if (!ptrs.has(e.pointerId)) return;
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (ptrs.size === 2 && pinchDist) {
+        const a = Array.from(ptrs.values());
+        const d = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y);
+        state.zoom = Math.max(1, Math.min(4, pinchZoom * (d / pinchDist)));
+        if (state.zoom === 1) { state.tx = 0; state.ty = 0; }
+        const tl = document.getElementById("tlayer"); if (tl) { tl.classList.add("dragging"); tl.style.transform = `translate3d(${state.tx}px,${state.ty}px,0) scale(${state.zoom})`; }
+      } else if (drag) {
+        moved += Math.abs(e.movementX)+Math.abs(e.movementY);
+        state.tx = drag.tx + (e.clientX - drag.x); state.ty = drag.ty + (e.clientY - drag.y);
+        const tl = document.getElementById("tlayer"); if (tl) { tl.classList.add("dragging"); tl.style.transform = `translate3d(${state.tx}px,${state.ty}px,0) scale(${state.zoom})`; }
+      }
+    };
+    const endPtr = e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinchDist = null; if (ptrs.size === 0) { if (drag || pinchZoom !== state.zoom || moved > 6) render(); drag = null; } };
+    vp.onpointerup = endPtr; vp.onpointercancel = endPtr;
     vp.ondblclick = () => { state.zoom = state.zoom > 1.2 ? 1 : 2.4; if (state.zoom === 1) { state.tx = 0; state.ty = 0; } render(); };
   }
   const zi = document.getElementById("zIn"); if (zi) zi.onclick = () => { state.zoom = Math.min(4, state.zoom + 0.5); render(); };

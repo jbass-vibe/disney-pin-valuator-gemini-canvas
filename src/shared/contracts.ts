@@ -33,6 +33,8 @@ export interface GroundingSource {
   uri: string;
 }
 
+export type PricingMode = 'live_search' | 'vision_estimate';
+
 export interface PinValuation {
   compositeKey: string | null;
   pinTitle: string;
@@ -44,6 +46,7 @@ export interface PinValuation {
   scrapperRisk: ScrapperRisk;
   scrapperCheckTips: string[];
   pricingSummary: string;
+  pricingMode?: PricingMode;
   sources: GroundingSource[];
   verifiedAt: string;
   ageDays: number;

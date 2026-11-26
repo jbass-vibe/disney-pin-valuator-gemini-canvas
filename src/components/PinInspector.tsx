@@ -132,7 +132,9 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
                     ? val.ageDays === 0
                       ? 'Cached today'
                       : `Cached ${val.ageDays}d ago`
-                    : 'Live Search'}
+                    : val.pricingMode === 'vision_estimate'
+                      ? 'Vision Estimate'
+                      : 'Live Search'}
                 </span>
               </>
             )}
@@ -194,6 +196,11 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
           <p className="mt-2 text-xs leading-relaxed text-[var(--muted-foreground)]">
             {val.pricingSummary}
           </p>
+          {val.pricingMode === 'vision_estimate' && (
+            <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900">
+              Live Google Search grounding hit this key&apos;s quota limit, so this range is a Gemini Vision appraisal (not cached). Use a billing-enabled key in Settings &gt; Secrets for live eBay sold links.
+            </p>
+          )}
         </div>
       ) : (
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]/60 p-3.5 text-xs text-[var(--muted-foreground)]">

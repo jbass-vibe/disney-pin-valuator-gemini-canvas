@@ -4,14 +4,15 @@ import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
-  runWithConcurrency,
   triageBoardPhoto,
+  verifyPinBatchWithGrounding,
   verifyPinCropWithGrounding,
 } from './server/geminiPipeline.ts';
 import { pinPriceCache } from './server/pinCache.ts';
 import type {
   RequeryRequest,
   TriageRequest,
+  VerifyCandidateInput,
   VerifyStreamRequest,
 } from './src/shared/contracts.ts';
 
@@ -56,7 +57,8 @@ async function startServer() {
   });
 
   /**
-   * Stage 2: Parallel SSE verification using Anti-Overfit Cache + Google Search Grounding.
+   * Stage 2: Batched SSE verification using Anti-Overfit Cache + Google Search Grounding
+   * (with automatic Gemini Vision Appraisal fallback if Search grounding hits 429 quota).
    */
   app.post('/api/scan/verify-stream', async (req, res) => {
     const start = Date.now();
@@ -88,7 +90,7 @@ async function startServer() {
     let staleHits = 0;
     let liveQueries = 0;
 
-    const liveTasks: Array<() => Promise<void>> = [];
+    const uncached: Array<{ cand: VerifyCandidateInput; bypassReason?: string }> = [];
 
     for (const cand of candidates) {
       const lookup = pinPriceCache.lookupValuation(
@@ -112,48 +114,90 @@ async function startServer() {
           valuation: lookup.valuation,
         });
       } else {
-        liveTasks.push(async () => {
-          if (closed) return;
-          try {
-            const { valuation, updatedSlots } =
-              await verifyPinCropWithGrounding({
-                cropBase64: cand.cropBase64,
-                mimeType: cand.mimeType || 'image/jpeg',
-                visualLabel: cand.visualLabel,
-                identitySlots: cand.identitySlots,
-                rarityCues: cand.rarityCues,
-                isDeepRequery: false,
-              });
-
-            if (lookup.bypassReason) {
-              valuation.cacheBypassReason = lookup.bypassReason;
-            }
-
-            const saved = pinPriceCache.saveValuation(updatedSlots, valuation);
-            liveQueries++;
-            totalVerified++;
-            sendEvent('pin_result', {
-              pinId: cand.pinId,
-              photoId: cand.photoId,
-              valuation: saved,
-            });
-          } catch (err) {
-            const message =
-              err instanceof Error
-                ? err.message
-                : 'Live pricing lookup failed.';
-            console.error(`[verify-stream ${cand.pinId}]`, err);
-            sendEvent('pin_error', {
-              pinId: cand.pinId,
-              photoId: cand.photoId,
-              error: message,
-            });
-          }
-        });
+        uncached.push({ cand, bypassReason: lookup.bypassReason });
       }
     }
 
-    await runWithConcurrency(liveTasks, 2);
+    const BATCH_SIZE = 3;
+    for (let i = 0; i < uncached.length; i += BATCH_SIZE) {
+      if (closed) break;
+      const chunk = uncached.slice(i, i + BATCH_SIZE);
+      try {
+        const batchResults = await verifyPinBatchWithGrounding(
+          chunk.map((item) => item.cand)
+        );
+        liveQueries++;
+
+        for (const item of chunk) {
+          if (closed) break;
+          const match = batchResults.get(item.cand.pinId);
+          if (match) {
+            if (item.bypassReason) {
+              match.valuation.cacheBypassReason = item.bypassReason;
+            }
+            const saved = pinPriceCache.saveValuation(
+              match.updatedSlots,
+              match.valuation
+            );
+            totalVerified++;
+            sendEvent('pin_result', {
+              pinId: item.cand.pinId,
+              photoId: item.cand.photoId,
+              valuation: saved,
+            });
+          } else {
+            // Single-pin fallback only if omitted from batch response
+            try {
+              const single = await verifyPinCropWithGrounding({
+                cropBase64: item.cand.cropBase64,
+                mimeType: item.cand.mimeType || 'image/jpeg',
+                visualLabel: item.cand.visualLabel,
+                identitySlots: item.cand.identitySlots,
+                rarityCues: item.cand.rarityCues,
+                isDeepRequery: false,
+              });
+              if (item.bypassReason) {
+                single.valuation.cacheBypassReason = item.bypassReason;
+              }
+              const saved = pinPriceCache.saveValuation(
+                single.updatedSlots,
+                single.valuation
+              );
+              totalVerified++;
+              sendEvent('pin_result', {
+                pinId: item.cand.pinId,
+                photoId: item.cand.photoId,
+                valuation: saved,
+              });
+            } catch (singleErr) {
+              const message =
+                singleErr instanceof Error
+                  ? singleErr.message
+                  : 'Live pricing lookup failed.';
+              console.error(`[verify-stream ${item.cand.pinId}]`, singleErr);
+              sendEvent('pin_error', {
+                pinId: item.cand.pinId,
+                photoId: item.cand.photoId,
+                error: message,
+              });
+            }
+          }
+        }
+      } catch (batchErr) {
+        const message =
+          batchErr instanceof Error
+            ? batchErr.message
+            : 'Live pricing lookup failed.';
+        console.error('[verify-stream batch]', batchErr);
+        for (const item of chunk) {
+          sendEvent('pin_error', {
+            pinId: item.cand.pinId,
+            photoId: item.cand.photoId,
+            error: message,
+          });
+        }
+      }
+    }
 
     sendEvent('done', {
       totalVerified,

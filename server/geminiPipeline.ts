@@ -6,6 +6,7 @@ import type {
   GroundingSource,
   IdentitySlots,
   PinValuation,
+  PricingMode,
   ScrapperRisk,
   VerifyCandidateInput,
 } from '../src/shared/contracts.ts';
@@ -71,6 +72,40 @@ function getStatusAndMessage(err: unknown): {
   return { status, codeText, rawMessage };
 }
 
+function extractRetryDelayMs(rawMessage: string): number | null {
+  const m1 = rawMessage.match(/retry\s+in\s+([\d.]+)s/i);
+  if (m1) {
+    const secs = Number(m1[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(8000, Math.max(800, Math.ceil(secs * 1000)));
+    }
+  }
+  const m2 = rawMessage.match(/"retryDelay"\s*:\s*"([\d.]+)s"/i);
+  if (m2) {
+    const secs = Number(m2[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(8000, Math.max(800, Math.ceil(secs * 1000)));
+    }
+  }
+  return null;
+}
+
+function isHardPlanQuotaError(err: unknown): boolean {
+  const { status, codeText, rawMessage } = getStatusAndMessage(err);
+  if (status !== 429 && codeText !== 'RESOURCE_EXHAUSTED') {
+    return false;
+  }
+  if (extractRetryDelayMs(rawMessage) !== null) {
+    return false;
+  }
+  return /exceeded your current quota|plan and billing/i.test(rawMessage);
+}
+
+function isQuotaError(err: unknown): boolean {
+  const { status, codeText } = getStatusAndMessage(err);
+  return status === 429 || codeText === 'RESOURCE_EXHAUSTED';
+}
+
 function isRetryableError(err: unknown): boolean {
   const { status, codeText, rawMessage } = getStatusAndMessage(err);
   if (status === 429 || status === 503 || status === 500 || status === 502 || status === 504) {
@@ -85,7 +120,7 @@ function isRetryableError(err: unknown): boolean {
 export function formatFriendlyGeminiError(err: unknown): string {
   const { status, codeText, rawMessage } = getStatusAndMessage(err);
   if (codeText === 'RESOURCE_EXHAUSTED' || status === 429) {
-    return 'Gemini API rate or daily quota limit reached for this key. Wait a few seconds and tap Retry, or check your plan in Settings > Secrets.';
+    return 'Gemini API rate or daily quota limit reached for this key. Wait a few seconds and tap Retry, or select a billing-enabled key in Settings > Secrets.';
   }
   if (codeText === 'UNAVAILABLE' || status === 503) {
     return 'Gemini is experiencing a brief traffic spike right now. Your photo is kept—tap Retry Scan to try again.';
@@ -99,12 +134,24 @@ export function formatFriendlyGeminiError(err: unknown): string {
   return rawMessage || 'Unexpected error contacting Gemini.';
 }
 
+class GeminiResilienceError extends Error {
+  public readonly isQuota: boolean;
+  constructor(message: string, isQuota: boolean) {
+    super(message);
+    this.isQuota = isQuota;
+  }
+}
+
 /**
- * Executes a Gemini generateContent request with jittered backoff retries on 429/503
+ * Executes a Gemini generateContent request with jittered backoff retries on 503/transient 429
  * and automatic failover to `gemini-3.1-flash-lite` on sustained demand or rate limits.
+ * On hard plan/tool quota exhaustion (no retryDelay), skips redundant same-model retries.
  */
 async function generateWithResilience(
-  buildRequest: (model: string, useFallback: boolean) => Parameters<GoogleGenAI['models']['generateContent']>[0]
+  buildRequest: (
+    model: string,
+    useFallback: boolean
+  ) => Parameters<GoogleGenAI['models']['generateContent']>[0]
 ): Promise<{ response: GenerateContentResponse; modelUsed: string }> {
   const ai = getAiClient();
   const attempts: Array<{ model: string; fallback: boolean; delayBeforeMs: number }> = [
@@ -112,7 +159,7 @@ async function generateWithResilience(
     {
       model: 'gemini-4-hydrogen',
       fallback: false,
-      delayBeforeMs: 750 + Math.floor(Math.random() * 350),
+      delayBeforeMs: 800 + Math.floor(Math.random() * 350),
     },
     {
       model: 'gemini-3.1-flash-lite',
@@ -127,26 +174,53 @@ async function generateWithResilience(
   ];
 
   let lastErr: unknown;
+  let pendingRetryDelayMs: number | null = null;
+  let triedModels = new Set<string>();
+
   for (let i = 0; i < attempts.length; i++) {
     const { model, fallback, delayBeforeMs } = attempts[i];
-    if (delayBeforeMs > 0) {
-      await sleep(delayBeforeMs);
+    // If previous attempt hit a hard plan/tool quota error, skip duplicate attempts on the same model
+    if (lastErr && isHardPlanQuotaError(lastErr) && triedModels.has(model)) {
+      continue;
     }
+
+    const waitMs = pendingRetryDelayMs ?? delayBeforeMs;
+    pendingRetryDelayMs = null;
+    if (waitMs > 0) {
+      await sleep(waitMs);
+    }
+
+    triedModels.add(model);
     try {
       const response = await ai.models.generateContent(buildRequest(model, fallback));
       return { response, modelUsed: model };
     } catch (err) {
       lastErr = err;
-      if (!isRetryableError(err) || i === attempts.length - 1) {
-        throw new Error(formatFriendlyGeminiError(err));
+      const { status, codeText, rawMessage } = getStatusAndMessage(err);
+      pendingRetryDelayMs = extractRetryDelayMs(rawMessage);
+
+      const hasAnotherModelLeft = attempts
+        .slice(i + 1)
+        .some((a) => !isHardPlanQuotaError(err) || !triedModels.has(a.model));
+
+      if (!isRetryableError(err) || i === attempts.length - 1 || !hasAnotherModelLeft) {
+        console.error(
+          `[GeminiResilience] Final failure on attempt ${i + 1} (${model}) [status=${status ?? 'unknown'} ${codeText ?? ''}]:`,
+          rawMessage.slice(0, 450)
+        );
+        throw new GeminiResilienceError(formatFriendlyGeminiError(err), isQuotaError(err));
       }
+
       console.warn(
-        `[GeminiResilience] Attempt ${i + 1} (${model}) hit retryable error, failing over...`
+        `[GeminiResilience] Attempt ${i + 1} (${model}) hit retryable error [status=${status ?? 'unknown'} ${codeText ?? ''}], failing over...`
       );
     }
   }
 
-  throw new Error(formatFriendlyGeminiError(lastErr));
+  throw new GeminiResilienceError(
+    formatFriendlyGeminiError(lastErr),
+    isQuotaError(lastErr)
+  );
 }
 
 function clampBox(raw: unknown): [number, number, number, number] | null {
@@ -369,8 +443,121 @@ function normalizePriceNumber(val: unknown, fallback: number): number {
   return Math.round(n * 100) / 100;
 }
 
+function buildValuationFromRecord(params: {
+  parsed: Record<string, unknown>;
+  fallbackLabel?: string;
+  fallbackSlots?: IdentitySlots;
+  sources: GroundingSource[];
+  pricingMode: PricingMode;
+}): { valuation: PinValuation; updatedSlots: IdentitySlots } {
+  const { parsed, fallbackLabel, fallbackSlots, sources, pricingMode } = params;
+  const updatedSlots = sanitizeSlots(parsed.identitySlots || fallbackSlots);
+
+  const low = normalizePriceNumber(parsed.estimatedLowUsd, 5);
+  const median = normalizePriceNumber(parsed.estimatedMedianUsd, Math.max(low, 8));
+  const high = normalizePriceNumber(parsed.estimatedHighUsd, Math.max(median, 12));
+
+  const confRaw = String(parsed.confidence || 'medium').toLowerCase();
+  let confidence: ConfidenceLevel =
+    confRaw === 'high' || confRaw === 'medium' || confRaw === 'low'
+      ? confRaw
+      : 'medium';
+
+  // Ungrounded vision-only appraisals cannot claim 'high' confidence or enter the shared market cache
+  if (pricingMode === 'vision_estimate' && confidence === 'high') {
+    confidence = 'medium';
+  }
+
+  const riskRaw = String(parsed.scrapperRisk || 'low').toLowerCase();
+  const scrapperRisk: ScrapperRisk =
+    riskRaw === 'high' || riskRaw === 'elevated' || riskRaw === 'low'
+      ? riskRaw
+      : 'low';
+
+  const scrapperCheckTips = Array.isArray(parsed.scrapperCheckTips)
+    ? parsed.scrapperCheckTips.map((t) => String(t).trim()).filter(Boolean).slice(0, 3)
+    : [];
+
+  const nowIso = new Date().toISOString();
+  const summaryBase = String(
+    parsed.pricingSummary ||
+      'Estimated from secondary-market comparisons for similar collectible pins.'
+  ).trim();
+
+  const valuation: PinValuation = {
+    compositeKey: buildCompositeCacheKey(updatedSlots),
+    pinTitle: String(parsed.pinTitle || fallbackLabel || 'Collectible Pin').trim(),
+    seriesOrEdition: String(
+      parsed.seriesOrEdition || updatedSlots.seriesOrMaker || 'Unverified Series'
+    ).trim(),
+    estimatedLowUsd: Math.min(low, median),
+    estimatedMedianUsd: median,
+    estimatedHighUsd: Math.max(high, median),
+    confidence,
+    scrapperRisk,
+    scrapperCheckTips,
+    pricingSummary: summaryBase,
+    pricingMode,
+    sources,
+    verifiedAt: nowIso,
+    ageDays: 0,
+    isStaleOver30Days: false,
+    fromCache: false,
+  };
+
+  return { valuation, updatedSlots };
+}
+
+const SINGLE_VALUATION_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    pinTitle: { type: Type.STRING },
+    seriesOrEdition: { type: Type.STRING },
+    identitySlots: {
+      type: Type.OBJECT,
+      properties: {
+        character: { type: Type.STRING },
+        subject: { type: Type.STRING },
+        seriesOrMaker: { type: Type.STRING },
+        editionTier: { type: Type.STRING },
+        distinctiveCue: { type: Type.STRING },
+      },
+      required: [
+        'character',
+        'subject',
+        'seriesOrMaker',
+        'editionTier',
+        'distinctiveCue',
+      ],
+    },
+    estimatedLowUsd: { type: Type.NUMBER },
+    estimatedMedianUsd: { type: Type.NUMBER },
+    estimatedHighUsd: { type: Type.NUMBER },
+    confidence: { type: Type.STRING },
+    scrapperRisk: { type: Type.STRING },
+    scrapperCheckTips: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    pricingSummary: { type: Type.STRING },
+  },
+  required: [
+    'pinTitle',
+    'seriesOrEdition',
+    'identitySlots',
+    'estimatedLowUsd',
+    'estimatedMedianUsd',
+    'estimatedHighUsd',
+    'confidence',
+    'scrapperRisk',
+    'scrapperCheckTips',
+    'pricingSummary',
+  ],
+};
+
 /**
  * STAGE 2 & DEEP RE-QUERY: High-resolution crop visual identification + live Google Search market pricing.
+ * Automatically falls back to pure Gemini Vision Appraisal when Google Search grounding quota is exhausted (429).
  */
 export async function verifyPinCropWithGrounding(params: {
   cropBase64: string;
@@ -394,123 +581,325 @@ export async function verifyPinCropWithGrounding(params: {
     );
   }
 
-  const prompt = [
-    'You are an expert Disneyland collectible enamel pin appraiser.',
-    'Analyze this zoomed pin crop carefully and use Google Search to look up REAL recent secondary-market sold/completed prices (eBay sold listings, Mercari sold, PinPics, Distradingpins4u, collector guides).',
-    ...hintLines,
-    'CRITICAL PRICING RULES:',
-    '- Base prices on realistic SOLD / completed market comps, NOT inflated unsold asking prices.',
-    '- Distinguish Limited Edition (LE), Limited Release (LR), Loungefly, WDI/DSSH, and Vintage pins from common Open Edition or Hidden Mickey pins.',
-    '- If the pin looks like a non-Disney generic/custom enamel pin or common open-edition pin, price it conservatively ($3-$12).',
-    '- Evaluate counterfeit ("scrapper") risk: Hidden Mickey / Cast Lanyard pins and older popular Park icons frequently have scrappers on Disneyland cast boards. If scrapperRisk is "elevated" or "high", provide 3 concise 5-second physical back/front inspection tips.',
-    '- Set confidence="high" ONLY if you clearly identify the exact pin AND find consistent market comps. Otherwise use "medium" or "low".',
-    '',
-    'Respond ONLY with a single ```json code block matching this exact structure:',
-    '```json',
-    '{',
-    '  "pinTitle": "Exact pin name",',
-    '  "seriesOrEdition": "e.g. Disneyland Limited Release 2023 or Loungefly Mystery",',
-    '  "identitySlots": {',
-    '    "character": "main character or none",',
-    '    "subject": "core design motif",',
-    '    "seriesOrMaker": "specific maker or series",',
-    '    "editionTier": "open | hidden_mickey | mystery | limited_release | limited_edition | cast_exclusive | unknown",',
-    '    "distinctiveCue": "unique text, banner, year, or mechanism"',
-    '  },',
-    '  "estimatedLowUsd": 12,',
-    '  "estimatedMedianUsd": 18,',
-    '  "estimatedHighUsd": 25,',
-    '  "confidence": "high | medium | low",',
-    '  "scrapperRisk": "low | elevated | high",',
-    '  "scrapperCheckTips": ["Tip 1", "Tip 2", "Tip 3"],',
-    '  "pricingSummary": "1-2 concise sentences summarizing recent sold comps and why this tier applies."',
-    '}',
-    '```',
-  ].join('\n');
+  const buildPrompt = (withSearch: boolean) =>
+    [
+      'You are an expert Disneyland collectible enamel pin appraiser.',
+      withSearch
+        ? 'Analyze this zoomed pin crop carefully and use Google Search to look up REAL recent secondary-market sold/completed prices (eBay sold listings, Mercari sold, PinPics, Distradingpins4u, collector guides).'
+        : 'Analyze this zoomed pin crop carefully from the pixels and estimate a realistic conservative secondary-market sold price range based on Disney pin collector tiers (Open Edition / Hidden Mickey vs Loungefly / Mystery vs Limited Release / Limited Edition / WDI / DSSH).',
+      ...hintLines,
+      'CRITICAL PRICING RULES:',
+      '- Base prices on realistic SOLD / completed market comps, NOT inflated unsold asking prices.',
+      '- Distinguish Limited Edition (LE), Limited Release (LR), Loungefly, WDI/DSSH, and Vintage pins from common Open Edition or Hidden Mickey pins.',
+      '- If the pin looks like a non-Disney generic/custom enamel pin or common open-edition pin, price it conservatively ($3-$12).',
+      '- Evaluate counterfeit ("scrapper") risk: Hidden Mickey / Cast Lanyard pins and older popular Park icons frequently have scrappers on Disneyland cast boards. If scrapperRisk is "elevated" or "high", provide 3 concise 5-second physical back/front inspection tips.',
+      withSearch
+        ? '- Set confidence="high" ONLY if you clearly identify the exact pin AND find consistent market comps. Otherwise use "medium" or "low".'
+        : '- Since live web search is unavailable for this request, set confidence="medium" (or "low" if uncertain) and note in pricingSummary that this is a visual collector estimate.',
+      '',
+      ...(withSearch
+        ? [
+            'Respond ONLY with a single ```json code block matching this exact structure:',
+            '```json',
+            '{',
+            '  "pinTitle": "Exact pin name",',
+            '  "seriesOrEdition": "e.g. Disneyland Limited Release 2023 or Loungefly Mystery",',
+            '  "identitySlots": {',
+            '    "character": "main character or none",',
+            '    "subject": "core design motif",',
+            '    "seriesOrMaker": "specific maker or series",',
+            '    "editionTier": "open | hidden_mickey | mystery | limited_release | limited_edition | cast_exclusive | unknown",',
+            '    "distinctiveCue": "unique text, banner, year, or mechanism"',
+            '  },',
+            '  "estimatedLowUsd": 12,',
+            '  "estimatedMedianUsd": 18,',
+            '  "estimatedHighUsd": 25,',
+            '  "confidence": "high | medium | low",',
+            '  "scrapperRisk": "low | elevated | high",',
+            '  "scrapperCheckTips": ["Tip 1", "Tip 2", "Tip 3"],',
+            '  "pricingSummary": "1-2 concise sentences summarizing recent sold comps and why this tier applies."',
+            '}',
+            '```',
+          ]
+        : ['Return strict JSON matching the provided schema.']),
+    ].join('\n');
 
-  const { response } = await generateWithResilience((model, useFallback) => ({
-    model,
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: params.mimeType || 'image/jpeg',
-            data: params.cropBase64,
-          },
-        },
-        { text: prompt },
-      ],
-    },
-    config: {
-      ...(useFallback
-        ? {}
-        : {
-            thinkingConfig: {
-              thinkingLevel: isDeep ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+  let response: GenerateContentResponse;
+  let pricingMode: PricingMode = 'live_search';
+
+  try {
+    const res = await generateWithResilience((model, useFallback) => ({
+      model,
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: params.mimeType || 'image/jpeg',
+              data: params.cropBase64,
             },
-          }),
-      tools: [{ googleSearch: {} }],
-    },
-  }));
-
-  const rawText = response.text ?? '';
-  const parsed = extractJsonBlock(rawText);
-  if (!parsed) {
-    throw new Error('Could not parse live valuation response from Gemini.');
+          },
+          { text: buildPrompt(true) },
+        ],
+      },
+      config: {
+        ...(useFallback
+          ? {}
+          : {
+              thinkingConfig: {
+                thinkingLevel: isDeep ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+              },
+            }),
+        tools: [{ googleSearch: {} }],
+      },
+    }));
+    response = res.response;
+  } catch (err) {
+    if (err instanceof GeminiResilienceError && err.isQuota) {
+      console.warn(
+        '[verifyPinCropWithGrounding] Google Search grounding hit 429 quota; falling back to Gemini Vision Appraisal mode.'
+      );
+      pricingMode = 'vision_estimate';
+      const res = await generateWithResilience((model, useFallback) => ({
+        model,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: params.mimeType || 'image/jpeg',
+                data: params.cropBase64,
+              },
+            },
+            { text: buildPrompt(false) },
+          ],
+        },
+        config: {
+          ...(useFallback
+            ? {}
+            : {
+                thinkingConfig: {
+                  thinkingLevel: isDeep ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+                },
+              }),
+          responseMimeType: 'application/json',
+          responseSchema: SINGLE_VALUATION_SCHEMA,
+        },
+      }));
+      response = res.response;
+    } else {
+      throw err;
+    }
   }
 
-  const sources = extractGroundingSources(response);
-  const updatedSlots = sanitizeSlots(
-    parsed.identitySlots || params.identitySlots
-  );
+  const rawText = response.text ?? '';
+  const parsed =
+    pricingMode === 'vision_estimate'
+      ? (() => {
+          try {
+            return JSON.parse(rawText.trim()) as Record<string, unknown>;
+          } catch {
+            return extractJsonBlock(rawText);
+          }
+        })()
+      : extractJsonBlock(rawText);
 
-  const low = normalizePriceNumber(parsed.estimatedLowUsd, 5);
-  const median = normalizePriceNumber(parsed.estimatedMedianUsd, Math.max(low, 8));
-  const high = normalizePriceNumber(parsed.estimatedHighUsd, Math.max(median, 12));
+  if (!parsed) {
+    throw new Error('Could not parse valuation response from Gemini.');
+  }
 
-  const confRaw = String(parsed.confidence || 'medium').toLowerCase();
-  const confidence: ConfidenceLevel =
-    confRaw === 'high' || confRaw === 'medium' || confRaw === 'low'
-      ? confRaw
-      : 'medium';
+  const sources =
+    pricingMode === 'live_search' ? extractGroundingSources(response) : [];
 
-  const riskRaw = String(parsed.scrapperRisk || 'low').toLowerCase();
-  const scrapperRisk: ScrapperRisk =
-    riskRaw === 'high' || riskRaw === 'elevated' || riskRaw === 'low'
-      ? riskRaw
-      : 'low';
-
-  const scrapperCheckTips = Array.isArray(parsed.scrapperCheckTips)
-    ? parsed.scrapperCheckTips.map((t) => String(t).trim()).filter(Boolean).slice(0, 3)
-    : [];
-
-  const nowIso = new Date().toISOString();
-  const valuation: PinValuation = {
-    compositeKey: buildCompositeCacheKey(updatedSlots),
-    pinTitle: String(
-      parsed.pinTitle || params.visualLabel || 'Collectible Pin'
-    ).trim(),
-    seriesOrEdition: String(
-      parsed.seriesOrEdition || updatedSlots.seriesOrMaker || 'Unverified Series'
-    ).trim(),
-    estimatedLowUsd: Math.min(low, median),
-    estimatedMedianUsd: median,
-    estimatedHighUsd: Math.max(high, median),
-    confidence,
-    scrapperRisk,
-    scrapperCheckTips,
-    pricingSummary: String(
-      parsed.pricingSummary ||
-        'Estimated from live web market comparisons for similar collectible pins.'
-    ).trim(),
+  return buildValuationFromRecord({
+    parsed,
+    fallbackLabel: params.visualLabel,
+    fallbackSlots: params.identitySlots,
     sources,
-    verifiedAt: nowIso,
-    ageDays: 0,
-    isStaleOver30Days: false,
-    fromCache: false,
+    pricingMode,
+  });
+}
+
+/**
+ * STAGE 2 BATCHED VERIFICATION: Verifies up to 3 candidate pin crops in a single Gemini request,
+ * cutting RPM and Google Search grounding quota usage by 3x while preserving crop-level inspection.
+ * Automatically falls back to Gemini Vision Appraisal mode if Google Search grounding quota is 429-exhausted.
+ */
+export async function verifyPinBatchWithGrounding(
+  candidates: VerifyCandidateInput[]
+): Promise<Map<string, { valuation: PinValuation; updatedSlots: IdentitySlots }>> {
+  const results = new Map<
+    string,
+    { valuation: PinValuation; updatedSlots: IdentitySlots }
+  >();
+  if (candidates.length === 0) return results;
+
+  if (candidates.length === 1) {
+    const c = candidates[0];
+    const single = await verifyPinCropWithGrounding({
+      cropBase64: c.cropBase64,
+      mimeType: c.mimeType || 'image/jpeg',
+      visualLabel: c.visualLabel,
+      identitySlots: c.identitySlots,
+      rarityCues: c.rarityCues,
+      isDeepRequery: false,
+    });
+    results.set(c.pinId, single);
+    return results;
+  }
+
+  const buildParts = (withSearch: boolean) => {
+    const parts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [];
+
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      parts.push({
+        text: `PIN #${i + 1} (pinId="${c.pinId}"): initial visual guess="${c.visualLabel}", series hint="${c.identitySlots?.seriesOrMaker || 'unknown'}", cues=[${(c.rarityCues || []).join(', ')}].`,
+      });
+      parts.push({
+        inlineData: {
+          mimeType: c.mimeType || 'image/jpeg',
+          data: c.cropBase64,
+        },
+      });
+    }
+
+    parts.push({
+      text: [
+        `You are an expert Disneyland collectible enamel pin appraiser evaluating these ${candidates.length} zoomed pin crops.`,
+        withSearch
+          ? 'Use Google Search to check REAL recent secondary-market sold/completed prices (eBay sold, Mercari sold, PinPics) for each pin.'
+          : 'Estimate a realistic conservative secondary-market sold price range for each pin from its pixels and Disney collector edition cues.',
+        'RULES:',
+        '- Base prices on realistic SOLD / completed comps, NOT inflated unsold asking prices.',
+        '- Return one entry per pinId in the `valuations` array.',
+        '- Evaluate scrapper risk ("low", "elevated", or "high") and provide up to 3 short inspection tips when elevated/high.',
+        withSearch
+          ? '- Set confidence="high" ONLY when the exact pin and consistent sold comps are verified.'
+          : '- Live web search is unavailable on this key; set confidence="medium" or "low" and note in pricingSummary that this is a visual estimate.',
+        ...(withSearch
+          ? [
+              '',
+              'Respond ONLY with a single ```json code block:',
+              '```json',
+              '{',
+              '  "valuations": [',
+              '    {',
+              '      "pinId": "exact pinId from above",',
+              '      "pinTitle": "Exact pin name",',
+              '      "seriesOrEdition": "Series / Edition / Year",',
+              '      "identitySlots": {"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":""},',
+              '      "estimatedLowUsd": 10,',
+              '      "estimatedMedianUsd": 15,',
+              '      "estimatedHighUsd": 22,',
+              '      "confidence": "high | medium | low",',
+              '      "scrapperRisk": "low | elevated | high",',
+              '      "scrapperCheckTips": ["Tip 1", "Tip 2"],',
+              '      "pricingSummary": "1 concise sentence on value and comps."',
+              '    }',
+              '  ]',
+              '}',
+              '```',
+            ]
+          : ['Return strict JSON matching the provided schema.']),
+      ].join('\n'),
+    });
+
+    return parts;
   };
 
-  return { valuation, updatedSlots };
+  let response: GenerateContentResponse;
+  let pricingMode: PricingMode = 'live_search';
+
+  try {
+    const res = await generateWithResilience((model, useFallback) => ({
+      model,
+      contents: { parts: buildParts(true) },
+      config: {
+        ...(useFallback
+          ? {}
+          : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+        tools: [{ googleSearch: {} }],
+      },
+    }));
+    response = res.response;
+  } catch (err) {
+    if (err instanceof GeminiResilienceError && err.isQuota) {
+      console.warn(
+        '[verifyPinBatchWithGrounding] Google Search grounding hit 429 quota; falling back to batched Gemini Vision Appraisal mode.'
+      );
+      pricingMode = 'vision_estimate';
+      const res = await generateWithResilience((model, useFallback) => ({
+        model,
+        contents: { parts: buildParts(false) },
+        config: {
+          ...(useFallback
+            ? {}
+            : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              valuations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    pinId: { type: Type.STRING },
+                    ...SINGLE_VALUATION_SCHEMA.properties,
+                  },
+                  required: ['pinId', ...SINGLE_VALUATION_SCHEMA.required],
+                },
+              },
+            },
+            required: ['valuations'],
+          },
+        },
+      }));
+      response = res.response;
+    } else {
+      throw err;
+    }
+  }
+
+  const rawText = response.text ?? '';
+  const parsed =
+    pricingMode === 'vision_estimate'
+      ? (() => {
+          try {
+            return JSON.parse(rawText.trim()) as Record<string, unknown>;
+          } catch {
+            return extractJsonBlock(rawText);
+          }
+        })()
+      : extractJsonBlock(rawText);
+
+  const items = Array.isArray(parsed?.valuations)
+    ? (parsed.valuations as Array<Record<string, unknown>>)
+    : [];
+  const batchSources =
+    pricingMode === 'live_search' ? extractGroundingSources(response) : [];
+
+  const candById = new Map(candidates.map((c) => [c.pinId, c]));
+  for (let i = 0; i < items.length; i++) {
+    const rec = items[i];
+    const matchedId = String(rec.pinId || '').trim();
+    const cand = candById.get(matchedId) || candidates[i];
+    if (!cand || results.has(cand.pinId)) continue;
+
+    results.set(
+      cand.pinId,
+      buildValuationFromRecord({
+        parsed: rec,
+        fallbackLabel: cand.visualLabel,
+        fallbackSlots: cand.identitySlots,
+        sources: batchSources,
+        pricingMode,
+      })
+    );
+  }
+
+  return results;
 }
 
 export async function runWithConcurrency<T>(

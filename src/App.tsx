@@ -91,6 +91,7 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [visionNoticeDismissed, setVisionNoticeDismissed] = useState(false);
   const [isRefreshingStaleBatch, setIsRefreshingStaleBatch] = useState(false);
 
   // Full-resolution & triage buffers kept in memory for instant zero-reupload Retry Scan
@@ -709,6 +710,7 @@ export default function App() {
         staleCount: 0,
         errorCount: 0,
         verifyingCount: 0,
+        hasVisionEstimate: false,
         isScanning: false,
       };
     }
@@ -720,6 +722,7 @@ export default function App() {
     let staleCount = 0;
     let errorCount = 0;
     let verifyingCount = 0;
+    let hasVisionEstimate = false;
 
     const valuedFinds: DetectedPin[] = [];
     for (const pin of allPins) {
@@ -728,6 +731,9 @@ export default function App() {
       if (tier === 'good') goodCount++;
       if (pin.valuation?.fromCache && pin.valuation.isStaleOver30Days) {
         staleCount++;
+      }
+      if (pin.valuation?.pricingMode === 'vision_estimate') {
+        hasVisionEstimate = true;
       }
       if (pin.verificationStatus === 'error') {
         errorCount++;
@@ -757,6 +763,7 @@ export default function App() {
       staleCount,
       errorCount,
       verifyingCount,
+      hasVisionEstimate,
       isScanning,
     };
   }, [session, settings]);
@@ -909,6 +916,27 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {activeTab === 'scan' &&
+          sessionMetrics.hasVisionEstimate &&
+          !visionNoticeDismissed && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Live Google Search grounding reached this key&apos;s quota limit, so prices shown are Gemini Vision visual appraisals. Select a billing-enabled key in{' '}
+                  <strong>Settings &gt; Secrets</strong> for live eBay sold links.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVisionNoticeDismissed(true)}
+                className="font-semibold text-amber-800 hover:underline whitespace-nowrap"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
         {(activeTab === 'settings' || activeTab === 'history') && (
           <Suspense
