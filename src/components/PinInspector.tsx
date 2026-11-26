@@ -9,11 +9,13 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  Sparkles,
   Star,
   X,
 } from 'lucide-react';
 import {
   computePinTier,
+  getPinChaserStatus,
   type DetectedPin,
   type UserSettings,
 } from '../shared/contracts.ts';
@@ -45,12 +47,18 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
   const [userHint, setUserHint] = useState('');
   const [widerCrop, setWiderCrop] = useState(false);
   const [showClueInput, setShowClueInput] = useState(false);
+  const [refImgFailed, setRefImgFailed] = useState(false);
 
   useEffect(() => {
     setUserHint('');
     setWiderCrop(false);
     setShowClueInput(false);
+    setRefImgFailed(false);
   }, [pin?.pinId]);
+
+  useEffect(() => {
+    setRefImgFailed(false);
+  }, [pin?.valuation?.referenceImageUrl]);
 
   if (!pin) {
     return (
@@ -60,17 +68,26 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
           Tap any pin on the photo
         </p>
         <p className="mt-1.5 max-w-xs text-sm text-[var(--muted-foreground)]">
-          Inspect zoomed pin details, recent sold market links, scrapper check tips, or re-query any value you doubt.
+          Inspect zoomed pin details, compare against the matched eBay listing photo, check scrapper tips, or re-query any value you doubt.
         </p>
       </div>
     );
   }
 
   const tier = computePinTier(pin, settings);
+  const chaserStatus = getPinChaserStatus(pin);
   const val = pin.valuation;
+  const lookbackDays = val?.ebayLookbackDays ?? settings.ebayLookbackDays;
   const isBusy =
     pin.verificationStatus === 'verifying' ||
     pin.verificationStatus === 'requerying';
+
+  const chaserLabel =
+    chaserStatus === 'super_chaser'
+      ? 'Super Chaser'
+      : chaserStatus === 'chaser'
+        ? 'Chaser'
+        : null;
 
   const tierLabel =
     tier === 'grail'
@@ -78,42 +95,70 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
       : tier === 'good'
         ? `Good Find ($${settings.goodMinUsd}+)`
         : tier === 'common'
-          ? 'Common / Standard'
+          ? 'Below Value Threshold'
           : 'Not Yet Priced';
 
   const tierColorClass =
-    tier === 'grail'
-      ? 'text-amber-800'
-      : tier === 'good'
-        ? 'text-emerald-800'
-        : 'text-[var(--muted-foreground)]';
+    chaserStatus === 'super_chaser'
+      ? 'text-fuchsia-800'
+      : chaserStatus === 'chaser'
+        ? 'text-violet-800'
+        : tier === 'grail'
+          ? 'text-amber-800'
+          : tier === 'good'
+            ? 'text-emerald-800'
+            : 'text-[var(--muted-foreground)]';
 
   const displayCrop = cropPreviewUrl || pin.cropDataUrl;
+  const matchQuery = `${val?.pinTitle || pin.visualLabel} disney pin`.trim();
+  const ebayPhotosUrl =
+    val?.ebaySearchUrl ||
+    `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(matchQuery)}&LH_Sold=1&LH_Complete=1`;
+  const googlePhotosUrl = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(matchQuery)}`;
+  const proxiedRefUrl =
+    val?.referenceImageUrl && /^https:\/\//i.test(val.referenceImageUrl)
+      ? `/api/reference-image?url=${encodeURIComponent(val.referenceImageUrl)}`
+      : null;
+  const refTargetUrl = val?.referenceImageSourceUrl || ebayPhotosUrl;
+  const refSourceLabel = val?.referenceImageSourceTitle || 'eBay / Web Match';
 
   const content = (
     <div className="flex flex-col gap-4">
       {/* Header Row */}
       <div className="flex items-start gap-3">
-        <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[#14161B]">
-          {displayCrop ? (
-            <img
-              src={displayCrop}
-              alt={val?.pinTitle || pin.visualLabel}
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-contain"
-            />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center text-xs text-white/60">
-              Pin
-            </div>
-          )}
-        </div>
+        {!val && (
+          <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[#14161B]">
+            {displayCrop ? (
+              <img
+                src={displayCrop}
+                alt={pin.visualLabel}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-contain"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-xs text-white/60">
+                Pin
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="min-w-0 flex-1">
-          <div className={`flex items-center gap-1.5 text-xs font-semibold ${tierColorClass}`}>
-            {tier === 'grail' && <Crown className="h-3.5 w-3.5 text-amber-600 shrink-0" />}
-            {tier === 'good' && <Star className="h-3.5 w-3.5 text-emerald-600 shrink-0" />}
-            <span>{tierLabel}</span>
+          <div className={`flex flex-wrap items-center gap-1.5 text-xs font-semibold ${tierColorClass}`}>
+            {chaserStatus !== 'none' ? (
+              <Sparkles
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  chaserStatus === 'super_chaser' ? 'text-fuchsia-600' : 'text-violet-600'
+                }`}
+              />
+            ) : tier === 'grail' ? (
+              <Crown className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+            ) : tier === 'good' ? (
+              <Star className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+            ) : null}
+            <span>
+              {chaserLabel ? `${chaserLabel} · ${tierLabel}` : tierLabel}
+            </span>
           </div>
 
           <h3 className="mt-0.5 font-display text-lg font-bold leading-snug text-[var(--foreground)]">
@@ -130,11 +175,11 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
                 <span>
                   {val.fromCache
                     ? val.ageDays === 0
-                      ? 'Cached today'
-                      : `Cached ${val.ageDays}d ago`
+                      ? `Cached today (${lookbackDays}d eBay)`
+                      : `Cached ${val.ageDays}d ago (${lookbackDays}d eBay)`
                     : val.pricingMode === 'vision_estimate'
                       ? 'Vision Estimate'
-                      : 'Live Search'}
+                      : `eBay sold (${lookbackDays}d)`}
                 </span>
               </>
             )}
@@ -151,6 +196,136 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
         </button>
       </div>
 
+      {/* Side-by-Side Visual Comparison: Your Photo vs. eBay / Web Match */}
+      {val && !isBusy && (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[var(--foreground)]">
+              Visual Match Comparison
+            </span>
+            <div className="flex items-center gap-2.5 text-[11px] font-medium">
+              <a
+                href={ebayPhotosUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[var(--primary)] hover:underline whitespace-nowrap"
+              >
+                eBay Sold Photos
+                <ExternalLink className="h-3 w-3" />
+              </a>
+              <span className="text-[var(--border)]" aria-hidden="true">|</span>
+              <a
+                href={googlePhotosUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:underline whitespace-nowrap"
+              >
+                Google Images
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            {/* Left: User's High-Res Crop */}
+            <div className="flex flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+              <div className="aspect-square w-full bg-[#14161B] flex items-center justify-center overflow-hidden">
+                {displayCrop ? (
+                  <img
+                    src={displayCrop}
+                    alt={`Your scanned pin: ${val.pinTitle}`}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-contain"
+                  />
+                ) : (
+                  <span className="text-xs text-white/60">Your Pin</span>
+                )}
+              </div>
+              <div className="border-t border-[var(--border)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--muted-foreground)] truncate">
+                Your Photo
+              </div>
+            </div>
+
+            {/* Right: Reference Listing Photo from eBay / Web */}
+            <div className="flex flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+              {proxiedRefUrl && !refImgFailed ? (
+                <a
+                  href={refTargetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group relative aspect-square w-full bg-white flex items-center justify-center overflow-hidden"
+                  title="Open matched listing"
+                >
+                  <img
+                    src={proxiedRefUrl}
+                    alt={`Reference photo for ${val.pinTitle}`}
+                    referrerPolicy="no-referrer"
+                    onError={() => setRefImgFailed(true)}
+                    className="h-full w-full object-contain p-1 transition-transform duration-200 group-hover:scale-[1.03]"
+                  />
+                </a>
+              ) : (
+                <div className="aspect-square w-full bg-[var(--surface-muted)]/70 flex flex-col items-center justify-center gap-2 p-3 text-center">
+                  <Search className="h-5 w-5 text-[var(--muted-foreground)]" />
+                  <span className="text-[11px] leading-snug text-[var(--muted-foreground)]">
+                    Listing photo unavailable inline
+                  </span>
+                  <a
+                    href={ebayPhotosUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 text-[11px] font-semibold text-white hover:bg-blue-800 transition-colors whitespace-nowrap"
+                  >
+                    View eBay Sold
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              )}
+              <a
+                href={refTargetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-between gap-1 border-t border-[var(--border)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--primary)] hover:underline"
+              >
+                <span className="truncate">
+                  {proxiedRefUrl && !refImgFailed ? refSourceLabel : 'eBay Sold Search'}
+                </span>
+                <ExternalLink className="h-3 w-3 shrink-0" />
+              </a>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-[var(--muted-foreground)]">
+            Don&apos;t see a visual match? Tap <strong>Re-Query Visual &amp; Price</strong> below for a blind re-check.
+          </p>
+        </div>
+      )}
+
+      {/* Chaser / Super Chaser Highlight Banner */}
+      {chaserLabel && (
+        <div
+          className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+            chaserStatus === 'super_chaser'
+              ? 'border-fuchsia-200 bg-fuchsia-50/80 text-fuchsia-950'
+              : 'border-violet-200 bg-violet-50/80 text-violet-950'
+          }`}
+        >
+          <Sparkles
+            className={`mt-0.5 h-4 w-4 shrink-0 ${
+              chaserStatus === 'super_chaser' ? 'text-fuchsia-600' : 'text-violet-600'
+            }`}
+          />
+          <div>
+            <span className="font-bold">{chaserLabel} Identified</span>
+            <span className="block text-[11px] opacity-85">
+              {val && val.estimatedMedianUsd < settings.goodMinUsd
+                ? `Flagged automatically even though eBay sold comps are below your $${settings.goodMinUsd} threshold.`
+                : 'Special chaser variant highlighted automatically on the board overlay.'}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Valuation Block */}
       {isBusy ? (
         <div className="flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-4">
@@ -158,11 +333,11 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
           <div>
             <p className="text-sm font-semibold text-[var(--foreground)]">
               {pin.verificationStatus === 'requerying'
-                ? 'Running deep visual & market re-query...'
-                : 'Checking recent sold market prices...'}
+                ? `Re-querying eBay sold sales (last ${settings.ebayLookbackDays}d)...`
+                : `Checking eBay sold sales (last ${settings.ebayLookbackDays}d)...`}
             </p>
             <p className="text-xs text-[var(--muted-foreground)]">
-              Inspecting full-resolution pin crop against live comps
+              Inspecting full-resolution pin crop against completed eBay listings
             </p>
           </div>
         </div>
@@ -178,7 +353,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <span className="text-xs font-medium text-[var(--muted-foreground)]">
-                Est. Market Value
+                eBay Sold Est. ({lookbackDays}d)
               </span>
               <div className="font-mono-tabular text-2xl font-bold text-[var(--foreground)]">
                 ${Math.round(val.estimatedMedianUsd)}
@@ -186,7 +361,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
             </div>
             <div className="text-right">
               <span className="text-xs font-medium text-[var(--muted-foreground)]">
-                Sold Range
+                eBay Sold Range
               </span>
               <div className="font-mono-tabular text-sm font-semibold text-[var(--foreground)]">
                 ${Math.round(val.estimatedLowUsd)} – ${Math.round(val.estimatedHighUsd)}
@@ -204,7 +379,7 @@ export const PinInspector: React.FC<PinInspectorProps> = ({
         </div>
       ) : (
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]/60 p-3.5 text-xs text-[var(--muted-foreground)]">
-          Triaged as standard/common ({pin.triageReason || 'no high-value cues'}). Tap Re-Query below if you want live pricing for this pin.
+          Triaged as standard/common ({pin.triageReason || 'no high-value cues'}). Tap Verify Price Live below to check eBay sold sales from the last {settings.ebayLookbackDays} days.
         </div>
       )}
 

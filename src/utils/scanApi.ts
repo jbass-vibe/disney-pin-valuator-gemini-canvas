@@ -1,4 +1,6 @@
 import type {
+  BoardRegionRequest,
+  BoardRegionResponse,
   CacheStatsResponse,
   PinValuation,
   RequeryRequest,
@@ -7,6 +9,21 @@ import type {
   TriageResponse,
   VerifyStreamRequest,
 } from '../shared/contracts.ts';
+
+export async function apiDetectBoardRegion(
+  req: BoardRegionRequest
+): Promise<BoardRegionResponse> {
+  const res = await fetch('/api/scan/board-region', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return { photoId: req.photoId, regionBox: null, elapsedMs: 0 };
+  }
+  return data as BoardRegionResponse;
+}
 
 export async function apiTriageBoard(req: TriageRequest): Promise<TriageResponse> {
   const res = await fetch('/api/scan/triage', {
@@ -32,6 +49,7 @@ export interface VerifyStreamCallbacks {
     photoId: string;
     error: string;
   }) => void;
+  onQuotaPaused?: (payload: { error: string }) => void;
   onDone: (summary: {
     totalVerified: number;
     cacheHits: number;
@@ -81,6 +99,8 @@ export async function apiVerifyStream(
         callbacks.onPinResult(parsed);
       } else if (eventName === 'pin_error') {
         callbacks.onPinError(parsed);
+      } else if (eventName === 'quota_paused') {
+        callbacks.onQuotaPaused?.(parsed);
       } else if (eventName === 'done') {
         callbacks.onDone(parsed);
       }

@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, RefreshCw } from 'lucide-react';
-import type { CacheStatsResponse, UserSettings } from '../shared/contracts.ts';
+import {
+  clampEbayLookbackDays,
+  type CacheStatsResponse,
+  type UserSettings,
+} from '../shared/contracts.ts';
 import { apiGetCacheStats } from '../utils/scanApi.ts';
+
+const EBAY_LOOKBACK_PRESETS = [30, 60, 90, 180] as const;
 
 interface SettingsPanelProps {
   settings: UserSettings;
@@ -71,13 +77,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   return (
     <div className="mx-auto grid max-w-5xl gap-6 lg:grid-cols-2">
-      {/* Value Tiers */}
+      {/* Value Tiers & eBay Sold Lookback */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
         <h2 className="font-display text-lg font-bold text-[var(--foreground)]">
-          Trade Value Tiers
+          Trade Value Tiers &amp; eBay Lookback
         </h2>
         <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-          Changes apply immediately to active board overlays with zero extra AI tokens.
+          Tier changes re-color active overlays immediately. Chasers &amp; Super Chasers are always highlighted even below thresholds.
         </p>
 
         <div className="mt-6 space-y-5">
@@ -141,6 +147,65 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               className="mt-2 w-full accent-amber-600 cursor-pointer"
             />
           </div>
+
+          <div className="border-t border-[var(--border)] pt-5">
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <label
+                htmlFor="ebay-lookback-input"
+                className="font-semibold text-[var(--foreground)]"
+              >
+                eBay Sold Lookback Window
+              </label>
+              <span className="font-mono-tabular font-bold text-[var(--primary)]">
+                Last {settings.ebayLookbackDays} days
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-[var(--muted-foreground)]">
+              Prices are grounded strictly from completed eBay sales within this window (Mercari is excluded).
+            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              {EBAY_LOOKBACK_PRESETS.map((days) => {
+                const active = settings.ebayLookbackDays === days;
+                return (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        ebayLookbackDays: days,
+                      })
+                    }
+                    className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                      active
+                        ? 'border-[var(--primary)] bg-blue-50 text-[var(--primary)]'
+                        : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--surface-muted)]'
+                    }`}
+                  >
+                    {days}d
+                  </button>
+                );
+              })}
+              <div className="ml-auto flex items-center gap-1.5">
+                <input
+                  id="ebay-lookback-input"
+                  type="number"
+                  min={7}
+                  max={365}
+                  value={settings.ebayLookbackDays}
+                  onChange={(e) => {
+                    const next = clampEbayLookbackDays(e.target.value);
+                    onUpdateSettings({
+                      ...settings,
+                      ebayLookbackDays: next,
+                    });
+                  }}
+                  className="font-mono-tabular w-20 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-semibold text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                />
+                <span className="text-xs text-[var(--muted-foreground)]">days</span>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -154,6 +219,28 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         </p>
 
         <div className="mt-5 space-y-4">
+          <label className="flex min-h-[44px] items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <span className="block text-sm font-medium text-[var(--foreground)]">
+                Verify all pins on board (High Recall)
+              </span>
+              <span className="block text-xs text-[var(--muted-foreground)]">
+                Prices every located pin best-first with dedicated eBay search (stop anytime). Turn off for faster top-priority scans.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.verifyAllPins}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  verifyAllPins: e.target.checked,
+                })
+              }
+              className="h-5 w-5 rounded border-[var(--border)] accent-[var(--primary)] shrink-0"
+            />
+          </label>
+
           <label className="flex min-h-[44px] items-center justify-between gap-3 cursor-pointer">
             <div>
               <span className="block text-sm font-medium text-[var(--foreground)]">
@@ -253,7 +340,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               Launch in Gemini Canvas (Zero API Keys)
             </h2>
             <p className="mt-1 max-w-2xl text-sm text-[var(--muted-foreground)]">
-              Export the lightweight single-file HTML bundle (&lt;75 KB, zero Babel/CDNs, built-in redacted debug log export) to run PinScout inside <strong>gemini.google.com</strong> Canvas on your own Gemini account and share a <code className="font-mono-tabular text-xs">g.co/gemini/share/...</code> link with friends.
+              Export the compact single-file HTML bundle (zero Babel/CDNs, built-in redacted debug log export) to run PinScout inside <strong>gemini.google.com</strong> Canvas on your own Gemini account and share a <code className="font-mono-tabular text-xs">g.co/gemini/share/...</code> link with friends.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">

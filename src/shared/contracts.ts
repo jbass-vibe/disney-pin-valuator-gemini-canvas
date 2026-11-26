@@ -10,6 +10,7 @@ export type EditionTier =
 export type ConfidenceLevel = 'high' | 'medium' | 'low';
 export type ScrapperRisk = 'low' | 'elevated' | 'high';
 export type TriagePriority = 'candidate' | 'common';
+export type ChaserStatus = 'none' | 'chaser' | 'super_chaser';
 export type VerificationStatus =
   | 'idle'
   | 'cached'
@@ -39,6 +40,8 @@ export interface PinValuation {
   compositeKey: string | null;
   pinTitle: string;
   seriesOrEdition: string;
+  chaserStatus?: ChaserStatus;
+  ebayLookbackDays?: number;
   estimatedLowUsd: number;
   estimatedMedianUsd: number;
   estimatedHighUsd: number;
@@ -48,6 +51,10 @@ export interface PinValuation {
   pricingSummary: string;
   pricingMode?: PricingMode;
   sources: GroundingSource[];
+  referenceImageUrl?: string;
+  referenceImageSourceUrl?: string;
+  referenceImageSourceTitle?: string;
+  ebaySearchUrl?: string;
   verifiedAt: string;
   ageDays: number;
   isStaleOver30Days: boolean;
@@ -64,6 +71,8 @@ export interface DetectedPin {
   identitySlots: IdentitySlots;
   compositeKey: string | null;
   rarityCues: string[];
+  chaserStatus?: ChaserStatus;
+  scanPriority?: 1 | 2 | 3;
   triagePriority: TriagePriority;
   triageReason: string;
   cropDataUrl?: string;
@@ -89,6 +98,7 @@ export interface ScanSummaryStats {
   totalPins: number;
   grailCount: number;
   goodCount: number;
+  chaserCount?: number;
   cachedCount: number;
   staleCount: number;
   elapsedMs: number;
@@ -104,6 +114,8 @@ export interface ScanSession {
 export interface UserSettings {
   goodMinUsd: number;
   grailMinUsd: number;
+  ebayLookbackDays: number;
+  verifyAllPins: boolean;
   showCommonMarkers: boolean;
   showScrapperBadges: boolean;
   autoRefreshOver30Days: boolean;
@@ -112,15 +124,37 @@ export interface UserSettings {
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   goodMinUsd: 15,
   grailMinUsd: 30,
+  ebayLookbackDays: 90,
+  verifyAllPins: true,
   showCommonMarkers: true,
   showScrapperBadges: true,
   autoRefreshOver30Days: false,
 };
 
+export function clampEbayLookbackDays(val: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return DEFAULT_USER_SETTINGS.ebayLookbackDays;
+  return Math.max(7, Math.min(365, Math.round(n)));
+}
+
+export interface BoardRegionRequest {
+  photoId: string;
+  imageBase64: string;
+  mimeType: string;
+}
+
+export interface BoardRegionResponse {
+  photoId: string;
+  regionBox: [number, number, number, number] | null;
+  elapsedMs: number;
+}
+
 export interface TriageRequest {
   photoId: string;
   imageBase64: string;
   mimeType: string;
+  /** Optional normalized [ymin, xmin, ymax, xmax] (0..1000) of the cropped board region inside the full photo */
+  regionBox?: [number, number, number, number];
 }
 
 export interface TriageResponse {
@@ -135,6 +169,8 @@ export interface VerifyCandidateInput {
   visualLabel: string;
   identitySlots: IdentitySlots;
   rarityCues: string[];
+  chaserStatus?: ChaserStatus;
+  scanPriority?: 1 | 2 | 3;
   cropBase64: string;
   mimeType: string;
   forceRefresh?: boolean;
@@ -143,6 +179,7 @@ export interface VerifyCandidateInput {
 export interface VerifyStreamRequest {
   candidates: VerifyCandidateInput[];
   autoRefreshOver30Days?: boolean;
+  ebayLookbackDays?: number;
 }
 
 export interface RequeryRequest {
@@ -151,7 +188,9 @@ export interface RequeryRequest {
   cropBase64: string;
   mimeType: string;
   previousLabel?: string;
+  previousCompositeKey?: string;
   userHint?: string;
+  ebayLookbackDays?: number;
 }
 
 export interface RequeryResponse {
@@ -168,6 +207,44 @@ export interface CacheStatsResponse {
   maxEntries: number;
 }
 
+export function normalizeChaserStatus(raw: unknown, ...hints: Array<string | undefined>): ChaserStatus {
+  const cleaned = String(raw || '')
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+    .trim();
+  if (cleaned === 'super_chaser' || cleaned === 'superchaser') {
+    return 'super_chaser';
+  }
+  if (cleaned === 'chaser') {
+    return 'chaser';
+  }
+  const combined = hints.filter(Boolean).join(' ').toLowerCase();
+  if (/\bsuper[\s_-]*chaser\b/.test(combined)) {
+    return 'super_chaser';
+  }
+  if (/\bchaser\b/.test(combined)) {
+    return 'chaser';
+  }
+  return 'none';
+}
+
+export function getPinChaserStatus(pin: DetectedPin): ChaserStatus {
+  const fromVal = normalizeChaserStatus(
+    pin.valuation?.chaserStatus,
+    pin.valuation?.pinTitle,
+    pin.valuation?.seriesOrEdition
+  );
+  if (fromVal !== 'none') return fromVal;
+
+  return normalizeChaserStatus(
+    pin.chaserStatus,
+    pin.visualLabel,
+    pin.identitySlots?.seriesOrMaker,
+    pin.identitySlots?.distinctiveCue,
+    (pin.rarityCues || []).join(' ')
+  );
+}
+
 export function computePinTier(
   pin: DetectedPin,
   settings: UserSettings
@@ -176,11 +253,7 @@ export function computePinTier(
   if (!val) {
     return 'unverified';
   }
-  // Low-confidence matches must not trigger false-positive Grail/Good alerts unless user re-queries
   const median = val.estimatedMedianUsd;
-  if (val.confidence === 'low' && median >= settings.goodMinUsd) {
-    return 'common';
-  }
   if (median >= settings.grailMinUsd) {
     return 'grail';
   }
@@ -189,3 +262,13 @@ export function computePinTier(
   }
   return 'common';
 }
+
+export function isPinTradeTarget(
+  pin: DetectedPin,
+  settings: UserSettings
+): boolean {
+  const tier = computePinTier(pin, settings);
+  if (tier === 'grail' || tier === 'good') return true;
+  return getPinChaserStatus(pin) !== 'none';
+}
+

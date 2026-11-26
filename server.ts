@@ -4,16 +4,21 @@ import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
+  detectBoardRegion,
+  isQuotaFailure,
+  runWithConcurrency,
   triageBoardPhoto,
-  verifyPinBatchWithGrounding,
   verifyPinCropWithGrounding,
 } from './server/geminiPipeline.ts';
 import { pinPriceCache } from './server/pinCache.ts';
-import type {
-  RequeryRequest,
-  TriageRequest,
-  VerifyCandidateInput,
-  VerifyStreamRequest,
+import { fetchProxiedReferenceImage } from './server/referenceImage.ts';
+import {
+  clampEbayLookbackDays,
+  type BoardRegionRequest,
+  type RequeryRequest,
+  type TriageRequest,
+  type VerifyCandidateInput,
+  type VerifyStreamRequest,
 } from './src/shared/contracts.ts';
 
 async function startServer() {
@@ -27,7 +32,38 @@ async function startServer() {
   });
 
   /**
-   * Stage 1: Cache-blind board localization & high-recall candidate triage.
+   * Stage 1A: Fast board/lanyard region detection so Stage 1B can auto-crop out background clutter.
+   */
+  app.post('/api/scan/board-region', async (req, res) => {
+    try {
+      const body = req.body as BoardRegionRequest;
+      if (!body?.photoId || !body?.imageBase64) {
+        res.status(400).json({ error: 'photoId and imageBase64 are required.' });
+        return;
+      }
+      const result = await detectBoardRegion(
+        body.imageBase64,
+        body.mimeType || 'image/jpeg'
+      );
+      res.json({
+        photoId: body.photoId,
+        regionBox: result.regionBox,
+        elapsedMs: result.elapsedMs,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Board region detection failed.';
+      console.warn('[POST /api/scan/board-region]', message);
+      res.json({
+        photoId: req.body?.photoId || '',
+        regionBox: null,
+        elapsedMs: 0,
+      });
+    }
+  });
+
+  /**
+   * Stage 1B: Cache-blind high-recall ALL-PIN localization and priority ranking.
    */
   app.post('/api/scan/triage', async (req, res) => {
     try {
@@ -40,7 +76,8 @@ async function startServer() {
       const result = await triageBoardPhoto(
         body.photoId,
         body.imageBase64,
-        body.mimeType || 'image/jpeg'
+        body.mimeType || 'image/jpeg',
+        body.regionBox
       );
 
       res.json({
@@ -51,14 +88,15 @@ async function startServer() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Stage 1 vision triage failed.';
-      console.error('[POST /api/scan/triage]', err);
-      res.status(500).json({ error: message });
+      const status = isQuotaFailure(err) ? 429 : 500;
+      console.info(`[POST /api/scan/triage] ${status}: ${message}`);
+      res.status(status).json({ error: message });
     }
   });
 
   /**
-   * Stage 2: Batched SSE verification using Anti-Overfit Cache + Google Search Grounding
-   * (with automatic Gemini Vision Appraisal fallback if Search grounding hits 429 quota).
+   * Stage 2: Dedicated 1-pin-per-Search SSE verification (concurrency 2) using Anti-Overfit Cache +
+   * Google Search Grounding (with automatic Gemini Vision Appraisal fallback if Search hits 429 quota).
    */
   app.post('/api/scan/verify-stream', async (req, res) => {
     const start = Date.now();
@@ -92,6 +130,8 @@ async function startServer() {
 
     const uncached: Array<{ cand: VerifyCandidateInput; bypassReason?: string }> = [];
 
+    const ebayLookbackDays = clampEbayLookbackDays(body.ebayLookbackDays);
+
     for (const cand of candidates) {
       const lookup = pinPriceCache.lookupValuation(
         cand.identitySlots,
@@ -99,6 +139,7 @@ async function startServer() {
         {
           forceRefresh: cand.forceRefresh,
           autoRefreshOver30Days: body.autoRefreshOver30Days,
+          ebayLookbackDays,
         }
       );
 
@@ -118,86 +159,63 @@ async function startServer() {
       }
     }
 
-    const BATCH_SIZE = 3;
-    for (let i = 0; i < uncached.length; i += BATCH_SIZE) {
-      if (closed) break;
-      const chunk = uncached.slice(i, i + BATCH_SIZE);
-      try {
-        const batchResults = await verifyPinBatchWithGrounding(
-          chunk.map((item) => item.cand)
-        );
-        liveQueries++;
+    let quotaPaused = false;
 
-        for (const item of chunk) {
-          if (closed) break;
-          const match = batchResults.get(item.cand.pinId);
-          if (match) {
-            if (item.bypassReason) {
-              match.valuation.cacheBypassReason = item.bypassReason;
-            }
-            const saved = pinPriceCache.saveValuation(
-              match.updatedSlots,
-              match.valuation
-            );
-            totalVerified++;
-            sendEvent('pin_result', {
-              pinId: item.cand.pinId,
-              photoId: item.cand.photoId,
-              valuation: saved,
-            });
-          } else {
-            // Single-pin fallback only if omitted from batch response
-            try {
-              const single = await verifyPinCropWithGrounding({
-                cropBase64: item.cand.cropBase64,
-                mimeType: item.cand.mimeType || 'image/jpeg',
-                visualLabel: item.cand.visualLabel,
-                identitySlots: item.cand.identitySlots,
-                rarityCues: item.cand.rarityCues,
-                isDeepRequery: false,
-              });
-              if (item.bypassReason) {
-                single.valuation.cacheBypassReason = item.bypassReason;
-              }
-              const saved = pinPriceCache.saveValuation(
-                single.updatedSlots,
-                single.valuation
-              );
-              totalVerified++;
-              sendEvent('pin_result', {
-                pinId: item.cand.pinId,
-                photoId: item.cand.photoId,
-                valuation: saved,
-              });
-            } catch (singleErr) {
-              const message =
-                singleErr instanceof Error
-                  ? singleErr.message
-                  : 'Live pricing lookup failed.';
-              console.error(`[verify-stream ${item.cand.pinId}]`, singleErr);
-              sendEvent('pin_error', {
-                pinId: item.cand.pinId,
-                photoId: item.cand.photoId,
-                error: message,
-              });
-            }
-          }
+    const tasks = uncached.map((item) => async () => {
+      if (closed || quotaPaused) return;
+      try {
+        const single = await verifyPinCropWithGrounding({
+          cropBase64: item.cand.cropBase64,
+          mimeType: item.cand.mimeType || 'image/jpeg',
+          visualLabel: item.cand.visualLabel,
+          identitySlots: item.cand.identitySlots,
+          rarityCues: item.cand.rarityCues,
+          chaserStatus: item.cand.chaserStatus,
+          isDeepRequery: false,
+          ebayLookbackDays,
+        });
+        if (closed) return;
+        liveQueries++;
+        if (item.bypassReason) {
+          single.valuation.cacheBypassReason = item.bypassReason;
         }
-      } catch (batchErr) {
+        const saved = pinPriceCache.saveValuation(
+          single.updatedSlots,
+          single.valuation
+        );
+        totalVerified++;
+        sendEvent('pin_result', {
+          pinId: item.cand.pinId,
+          photoId: item.cand.photoId,
+          valuation: saved,
+        });
+      } catch (singleErr) {
+        if (closed) return;
         const message =
-          batchErr instanceof Error
-            ? batchErr.message
+          singleErr instanceof Error
+            ? singleErr.message
             : 'Live pricing lookup failed.';
-        console.error('[verify-stream batch]', batchErr);
-        for (const item of chunk) {
-          sendEvent('pin_error', {
-            pinId: item.cand.pinId,
-            photoId: item.cand.photoId,
-            error: message,
-          });
+        if (isQuotaFailure(singleErr)) {
+          if (!quotaPaused) {
+            quotaPaused = true;
+            console.info(
+              `[verify-stream] Quota reached after ${totalVerified} pins; pausing remaining queue.`
+            );
+            sendEvent('quota_paused', { error: message });
+          }
+          return;
         }
+        console.info(`[verify-stream ${item.cand.pinId}] ${message}`);
+        sendEvent('pin_error', {
+          pinId: item.cand.pinId,
+          photoId: item.cand.photoId,
+          error: message,
+        });
       }
-    }
+    });
+
+    // Sequential pacing on shared server key prevents RPM spikes across multi-pin boards
+    await runWithConcurrency(tasks, 1);
 
     sendEvent('done', {
       totalVerified,
@@ -225,8 +243,30 @@ async function startServer() {
     res.sendFile(canvasFile);
   });
 
+  app.get('/api/reference-image', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!rawUrl) {
+      res.status(400).end();
+      return;
+    }
+    try {
+      const img = await fetchProxiedReferenceImage(rawUrl);
+      if (!img) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', img.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(img.buffer);
+    } catch {
+      res.status(502).end();
+    }
+  });
+
   /**
-   * Deep Re-Query: Unconditionally bypasses cache for any pin the user taps and doubts.
+   * Deep Re-Query: Unconditionally bypasses cache & performs blind visual re-identification
+   * from a high-resolution crop for any pin the user taps and doubts.
    */
   app.post('/api/scan/requery', async (req, res) => {
     const start = Date.now();
@@ -239,12 +279,18 @@ async function startServer() {
         return;
       }
 
+      if (body.previousCompositeKey) {
+        pinPriceCache.invalidateKey(body.previousCompositeKey);
+      }
+
+      const ebayLookbackDays = clampEbayLookbackDays(body.ebayLookbackDays);
       const { valuation, updatedSlots } = await verifyPinCropWithGrounding({
         cropBase64: body.cropBase64,
         mimeType: body.mimeType || 'image/jpeg',
-        visualLabel: body.previousLabel,
+        rejectedTitle: body.previousLabel,
         userHint: body.userHint,
         isDeepRequery: true,
+        ebayLookbackDays,
       });
 
       valuation.cacheBypassReason = 'user_requery';
@@ -259,8 +305,9 @@ async function startServer() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Deep pin re-query failed.';
-      console.error('[POST /api/scan/requery]', err);
-      res.status(500).json({ error: message });
+      const status = isQuotaFailure(err) ? 429 : 500;
+      console.info(`[POST /api/scan/requery] ${status}: ${message}`);
+      res.status(status).json({ error: message });
     }
   });
 

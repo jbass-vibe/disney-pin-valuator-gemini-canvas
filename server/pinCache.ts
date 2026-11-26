@@ -1,15 +1,18 @@
 import fs from 'fs';
 import path from 'path';
-import type {
-  CacheStatsResponse,
-  IdentitySlots,
-  PinValuation,
+import {
+  clampEbayLookbackDays,
+  type CacheStatsResponse,
+  type ChaserStatus,
+  type IdentitySlots,
+  type PinValuation,
 } from '../src/shared/contracts.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), 'data');
 const CACHE_FILE = path.join(CACHE_DIR, 'pin-price-cache.json');
 const MAX_CACHE_ENTRIES = 2000;
 const STALE_THRESHOLD_DAYS = 30;
+const CACHE_SCHEMA_VERSION = 3; // v3: eBay-only sold comps + chaserStatus + high-res + reference image comparison
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
 const GENERIC_PHRASES = new Set([
@@ -55,12 +58,17 @@ const HIGH_VALUE_RARITY_CUES = new Set([
   'cast_exclusive',
   '3d_sculpted',
   'stained_glass',
+  'chaser',
+  'super_chaser',
 ]);
 
 interface CachedRecord {
+  schemaVersion: number;
   compositeKey: string;
   pinTitle: string;
   seriesOrEdition: string;
+  chaserStatus: ChaserStatus;
+  ebayLookbackDays: number;
   estimatedLowUsd: number;
   estimatedMedianUsd: number;
   estimatedHighUsd: number;
@@ -69,6 +77,10 @@ interface CachedRecord {
   scrapperCheckTips: string[];
   pricingSummary: string;
   sources: Array<{ title: string; uri: string }>;
+  referenceImageUrl?: string;
+  referenceImageSourceUrl?: string;
+  referenceImageSourceTitle?: string;
+  ebaySearchUrl?: string;
   verifiedAt: string;
   lastAccessedAt: string;
 }
@@ -76,6 +88,7 @@ interface CachedRecord {
 export interface CacheLookupOptions {
   forceRefresh?: boolean;
   autoRefreshOver30Days?: boolean;
+  ebayLookbackDays?: number;
 }
 
 export type CacheLookupResult =
@@ -180,6 +193,7 @@ class PinPriceCache {
         for (const [key, rec] of Object.entries(parsed)) {
           if (
             rec &&
+            rec.schemaVersion === CACHE_SCHEMA_VERSION &&
             typeof rec.compositeKey === 'string' &&
             rec.confidence === 'high' &&
             Array.isArray(rec.sources) &&
@@ -242,8 +256,10 @@ class PinPriceCache {
       return { hit: false, bypassReason: 'unspecific_key' };
     }
 
-    const record = this.entries.get(key);
-    if (!record) {
+    const lookbackDays = clampEbayLookbackDays(options.ebayLookbackDays);
+    const cacheKey = `${key}|ebay_${lookbackDays}d`;
+    const record = this.entries.get(cacheKey);
+    if (!record || record.schemaVersion !== CACHE_SCHEMA_VERSION) {
       return { hit: false };
     }
 
@@ -259,18 +275,18 @@ class PinPriceCache {
     }
 
     // Anti-overfitting guardrail: if Stage 1 sees high-value physical rarity cues,
-    // never allow a cached low-value (<$15) record to suppress live Stage 2 verification.
+    // never allow a cached low-value (<$15) non-chaser record to suppress live Stage 2 verification.
     const hasRarityCue = rarityCues.some((cue) =>
       HIGH_VALUE_RARITY_CUES.has(normalizeToken(cue).replace(/\s+/g, '_'))
     );
-    if (hasRarityCue && record.estimatedMedianUsd < 15) {
+    if (hasRarityCue && record.estimatedMedianUsd < 15 && record.chaserStatus === 'none') {
       return { hit: false, bypassReason: 'rarity_cue_conflict' };
     }
 
     record.lastAccessedAt = new Date().toISOString();
     // Refresh Map insertion order for LRU
-    this.entries.delete(key);
-    this.entries.set(key, record);
+    this.entries.delete(cacheKey);
+    this.entries.set(cacheKey, record);
 
     return {
       hit: true,
@@ -278,6 +294,8 @@ class PinPriceCache {
         compositeKey: record.compositeKey,
         pinTitle: record.pinTitle,
         seriesOrEdition: record.seriesOrEdition,
+        chaserStatus: record.chaserStatus || 'none',
+        ebayLookbackDays: record.ebayLookbackDays || lookbackDays,
         estimatedLowUsd: record.estimatedLowUsd,
         estimatedMedianUsd: record.estimatedMedianUsd,
         estimatedHighUsd: record.estimatedHighUsd,
@@ -285,7 +303,12 @@ class PinPriceCache {
         scrapperRisk: record.scrapperRisk,
         scrapperCheckTips: record.scrapperCheckTips,
         pricingSummary: record.pricingSummary,
+        pricingMode: 'live_search',
         sources: record.sources,
+        referenceImageUrl: record.referenceImageUrl,
+        referenceImageSourceUrl: record.referenceImageSourceUrl,
+        referenceImageSourceTitle: record.referenceImageSourceTitle,
+        ebaySearchUrl: record.ebaySearchUrl,
         verifiedAt: record.verifiedAt,
         ageDays,
         isStaleOver30Days,
@@ -298,18 +321,23 @@ class PinPriceCache {
     slots: IdentitySlots,
     valuation: PinValuation
   ): PinValuation {
-    const key = buildCompositeCacheKey(slots);
+    const baseKey = buildCompositeCacheKey(slots);
+    const lookbackDays = clampEbayLookbackDays(valuation.ebayLookbackDays);
+    const cacheKey = baseKey ? `${baseKey}|ebay_${lookbackDays}d` : null;
     const normalizedValuation: PinValuation = {
       ...valuation,
-      compositeKey: key,
+      compositeKey: cacheKey,
+      ebayLookbackDays: lookbackDays,
+      chaserStatus: valuation.chaserStatus || 'none',
       ageDays: 0,
       isStaleOver30Days: false,
     };
 
     // High-confidence write gate: never pollute shared cache with low/medium confidence or ungrounded guesses
     if (
-      !key ||
+      !cacheKey ||
       valuation.confidence !== 'high' ||
+      valuation.pricingMode === 'vision_estimate' ||
       !Array.isArray(valuation.sources) ||
       valuation.sources.length === 0 ||
       valuation.estimatedMedianUsd <= 0
@@ -319,9 +347,12 @@ class PinPriceCache {
 
     const nowIso = valuation.verifiedAt || new Date().toISOString();
     const record: CachedRecord = {
-      compositeKey: key,
+      schemaVersion: CACHE_SCHEMA_VERSION,
+      compositeKey: cacheKey,
       pinTitle: valuation.pinTitle,
       seriesOrEdition: valuation.seriesOrEdition,
+      chaserStatus: valuation.chaserStatus || 'none',
+      ebayLookbackDays: lookbackDays,
       estimatedLowUsd: valuation.estimatedLowUsd,
       estimatedMedianUsd: valuation.estimatedMedianUsd,
       estimatedHighUsd: valuation.estimatedHighUsd,
@@ -330,12 +361,16 @@ class PinPriceCache {
       scrapperCheckTips: valuation.scrapperCheckTips,
       pricingSummary: valuation.pricingSummary,
       sources: valuation.sources,
+      referenceImageUrl: valuation.referenceImageUrl,
+      referenceImageSourceUrl: valuation.referenceImageSourceUrl,
+      referenceImageSourceTitle: valuation.referenceImageSourceTitle,
+      ebaySearchUrl: valuation.ebaySearchUrl,
       verifiedAt: nowIso,
       lastAccessedAt: nowIso,
     };
 
-    this.entries.delete(key);
-    this.entries.set(key, record);
+    this.entries.delete(cacheKey);
+    this.entries.set(cacheKey, record);
     this.evictIfNeeded();
     this.schedulePersist();
 

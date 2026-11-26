@@ -1,4 +1,5 @@
 import {
+  clampEbayLookbackDays,
   DEFAULT_USER_SETTINGS,
   type ScanSession,
   type UserSettings,
@@ -14,15 +15,21 @@ export function loadUserSettings(): UserSettings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_USER_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<UserSettings>;
+    const goodMinUsd =
+      typeof parsed.goodMinUsd === 'number' && parsed.goodMinUsd >= 1
+        ? parsed.goodMinUsd
+        : DEFAULT_USER_SETTINGS.goodMinUsd;
     return {
-      goodMinUsd:
-        typeof parsed.goodMinUsd === 'number' && parsed.goodMinUsd >= 1
-          ? parsed.goodMinUsd
-          : DEFAULT_USER_SETTINGS.goodMinUsd,
+      goodMinUsd,
       grailMinUsd:
         typeof parsed.grailMinUsd === 'number' && parsed.grailMinUsd >= 5
-          ? Math.max(parsed.grailMinUsd, (parsed.goodMinUsd ?? 15) + 1)
+          ? Math.max(parsed.grailMinUsd, goodMinUsd + 1)
           : DEFAULT_USER_SETTINGS.grailMinUsd,
+      ebayLookbackDays: clampEbayLookbackDays(parsed.ebayLookbackDays),
+      verifyAllPins:
+        typeof parsed.verifyAllPins === 'boolean'
+          ? parsed.verifyAllPins
+          : DEFAULT_USER_SETTINGS.verifyAllPins,
       showCommonMarkers:
         typeof parsed.showCommonMarkers === 'boolean'
           ? parsed.showCommonMarkers

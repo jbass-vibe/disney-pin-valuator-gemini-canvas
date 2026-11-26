@@ -1,7 +1,8 @@
 import React from 'react';
-import { Clock, Crown, Star, Trash2 } from 'lucide-react';
+import { Clock, Crown, Sparkles, Star, Trash2 } from 'lucide-react';
 import {
   computePinTier,
+  getPinChaserStatus,
   type ScanSession,
   type UserSettings,
 } from '../shared/contracts.ts';
@@ -64,6 +65,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           const goods = allPins.filter(
             (p) => computePinTier(p, settings) === 'good'
           ).length;
+          const chasers = allPins.filter(
+            (p) => getPinChaserStatus(p) !== 'none'
+          ).length;
           const staleCount = allPins.filter(
             (p) => p.valuation?.isStaleOver30Days
           ).length;
@@ -124,6 +128,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       <Star className="h-3.5 w-3.5 text-emerald-600" />
                       <span className="font-mono-tabular">{goods}</span> Good
                     </span>
+                    {chasers > 0 && (
+                      <span className="flex items-center gap-1 text-fuchsia-800">
+                        <Sparkles className="h-3.5 w-3.5 text-fuchsia-600" />
+                        <span className="font-mono-tabular">{chasers}</span> Chaser
+                      </span>
+                    )}
                     {staleCount > 0 && (
                       <span className="flex items-center gap-1 text-orange-700">
                         <Clock className="h-3.5 w-3.5" />

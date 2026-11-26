@@ -7,12 +7,16 @@ import {
   EyeOff,
   Loader2,
   Maximize2,
+  Sparkles,
   Star,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
   computePinTier,
+  getPinChaserStatus,
+  isPinTradeTarget,
+  type ChaserStatus,
   type DetectedPin,
   type ScannedPhoto,
   type UserSettings,
@@ -44,6 +48,7 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
     photos.find((p) => p.photoId === activePhotoId) || photos[0] || null;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState(1);
   const [translate, setTranslate] = useState({ x: 0, y: 0 });
   const [showOverlays, setShowOverlays] = useState(true);
@@ -67,11 +72,10 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
 
   const clampTranslate = useCallback(
     (nx: number, ny: number, targetScale: number) => {
-      const el = viewportRef.current;
+      const el = frameRef.current || viewportRef.current;
       if (!el || targetScale <= 1) return { x: 0, y: 0 };
-      const rect = el.getBoundingClientRect();
-      const maxOffsetX = (rect.width * (targetScale - 1)) / 2;
-      const maxOffsetY = (rect.height * (targetScale - 1)) / 2;
+      const maxOffsetX = (el.offsetWidth * (targetScale - 1)) / 2;
+      const maxOffsetY = (el.offsetHeight * (targetScale - 1)) / 2;
       return {
         x: Math.max(-maxOffsetX, Math.min(maxOffsetX, nx)),
         y: Math.max(-maxOffsetY, Math.min(maxOffsetY, ny)),
@@ -80,30 +84,45 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
     []
   );
 
+  const lastFocusNonceRef = useRef<number | null>(null);
+  const lastPhotoIdRef = useRef<string | null>(activePhoto?.photoId ?? null);
+
   const resetZoom = useCallback(() => {
     setScale(1);
     setTranslate({ x: 0, y: 0 });
   }, []);
 
-  // Reset zoom when switching photos
+  // Reset zoom when switching photos manually (not when focusing a pin on another photo)
   useEffect(() => {
-    resetZoom();
-  }, [activePhoto?.photoId, resetZoom]);
+    const nextPhotoId = activePhoto?.photoId ?? null;
+    if (nextPhotoId === lastPhotoIdRef.current) return;
+    lastPhotoIdRef.current = nextPhotoId;
+    const isPendingFocus =
+      focusRequest && focusRequest.nonce !== lastFocusNonceRef.current;
+    if (!isPendingFocus) {
+      resetZoom();
+    }
+  }, [activePhoto?.photoId, focusRequest, resetZoom]);
 
-  // Smoothly focus and zoom onto a specific pin when selected from Top Finds Strip
+  // Smoothly focus and zoom onto a specific pin ONCE per focusRequest nonce
   useEffect(() => {
-    if (!focusRequest || !activePhoto || !viewportRef.current) return;
+    if (!focusRequest || !activePhoto) return;
+    if (lastFocusNonceRef.current === focusRequest.nonce) return;
     const pin = activePhoto.pins.find((p) => p.pinId === focusRequest.pinId);
     if (!pin) return;
+
+    const el = frameRef.current || viewportRef.current;
+    if (!el || el.offsetWidth === 0 || el.offsetHeight === 0) return;
+
+    lastFocusNonceRef.current = focusRequest.nonce;
 
     const [ymin, xmin, ymax, xmax] = pin.box2d;
     const centerXFrac = (xmin + xmax) / 2000;
     const centerYFrac = (ymin + ymax) / 2000;
 
-    const rect = viewportRef.current.getBoundingClientRect();
     const targetScale = 2.4;
-    const offsetX = (0.5 - centerXFrac) * rect.width * targetScale;
-    const offsetY = (0.5 - centerYFrac) * rect.height * targetScale;
+    const offsetX = (0.5 - centerXFrac) * el.offsetWidth * targetScale;
+    const offsetY = (0.5 - centerYFrac) * el.offsetHeight * targetScale;
 
     setScale(targetScale);
     setTranslate(clampTranslate(offsetX, offsetY, targetScale));
@@ -218,13 +237,9 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
 
   // Inverse scale keeps labels crisp and uncluttered when zoomed up to 4x
   const labelInvScale = 1 / Math.min(2.6, Math.max(1, scale));
-  const aspectRatio =
-    activePhoto.naturalWidth && activePhoto.naturalHeight
-      ? activePhoto.naturalWidth / activePhoto.naturalHeight
-      : 4 / 3;
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex min-w-0 flex-col gap-3">
       {/* Main Interactive Zoom Stage */}
       <div className="relative w-full overflow-hidden rounded-2xl border border-[var(--border)] bg-[#14161B]">
         {/* Viewport Box */}
@@ -236,18 +251,18 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onDoubleClick={handleCanvasDoubleClick}
-          className={`relative mx-auto flex max-h-[68vh] w-full items-center justify-center overflow-hidden select-none touch-none ${
+          className={`relative mx-auto flex min-h-[240px] max-h-[68vh] w-full items-center justify-center overflow-hidden select-none touch-none ${
             scale > 1
               ? isDragging
                 ? 'cursor-grabbing'
                 : 'cursor-grab'
               : 'cursor-default'
           }`}
-          style={{ aspectRatio: String(aspectRatio) }}
         >
-          {/* Unified Transform Container: Photo + Overlay Boxes stay 100% pixel-locked */}
+          {/* Unified Transform Container: Shrink-wraps exact rendered image pixels so overlays stay 100% locked */}
           <div
-            className={`relative h-full w-full ${
+            ref={frameRef}
+            className={`relative inline-block max-h-[68vh] max-w-full leading-none ${
               isDragging
                 ? ''
                 : 'transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]'
@@ -262,7 +277,7 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
               alt={activePhoto.name}
               referrerPolicy="no-referrer"
               draggable={false}
-              className="h-full w-full object-contain pointer-events-none"
+              className="block max-h-[68vh] max-w-full h-auto w-auto pointer-events-none"
             />
 
             {/* Stage 1 Scanning Sweep */}
@@ -276,6 +291,7 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
             {showOverlays &&
               activePhoto.pins.map((pin) => {
                 const tier = computePinTier(pin, settings);
+                const chaserStatus = getPinChaserStatus(pin);
                 const isSelected = pin.pinId === selectedPinId;
                 const isVerifying =
                   pin.verificationStatus === 'verifying' ||
@@ -283,6 +299,7 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
 
                 if (
                   tier === 'common' &&
+                  chaserStatus === 'none' &&
                   !isVerifying &&
                   !isSelected &&
                   !settings.showCommonMarkers
@@ -297,13 +314,18 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
                 const widthPct = Math.max(1.5, (xmax - xmin) / 10);
 
                 const isHighlighted =
-                  tier === 'grail' || tier === 'good' || isVerifying || isSelected;
+                  tier === 'grail' ||
+                  tier === 'good' ||
+                  chaserStatus !== 'none' ||
+                  isVerifying ||
+                  isSelected;
 
                 return (
                   <PinOverlayMarker
                     key={pin.pinId}
                     pin={pin}
                     tier={tier}
+                    chaserStatus={chaserStatus}
                     isSelected={isSelected}
                     isVerifying={isVerifying}
                     isHighlighted={isHighlighted}
@@ -385,10 +407,9 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {photos.map((photo, idx) => {
             const isActive = photo.photoId === activePhoto.photoId;
-            const highCount = photo.pins.filter((p) => {
-              const t = computePinTier(p, settings);
-              return t === 'grail' || t === 'good';
-            }).length;
+            const highCount = photo.pins.filter((p) =>
+              isPinTradeTarget(p, settings)
+            ).length;
 
             return (
               <button
@@ -429,6 +450,7 @@ export const ZoomablePinCanvas: React.FC<ZoomablePinCanvasProps> = ({
 interface PinOverlayMarkerProps {
   pin: DetectedPin;
   tier: ReturnType<typeof computePinTier>;
+  chaserStatus: ChaserStatus;
   isSelected: boolean;
   isVerifying: boolean;
   isHighlighted: boolean;
@@ -444,6 +466,7 @@ interface PinOverlayMarkerProps {
 const PinOverlayMarker: React.FC<PinOverlayMarkerProps> = ({
   pin,
   tier,
+  chaserStatus,
   isSelected,
   isVerifying,
   isHighlighted,
@@ -462,7 +485,7 @@ const PinOverlayMarker: React.FC<PinOverlayMarkerProps> = ({
     (val.scrapperRisk === 'elevated' || val.scrapperRisk === 'high');
   const isStale = Boolean(val?.fromCache && val?.isStaleOver30Days);
 
-  // Compact dot for common/low-value pins so crowded boards stay crystal-clear
+  // Compact dot for common/low-value non-chaser pins so crowded boards stay crystal-clear
   if (!isHighlighted) {
     return (
       <button
@@ -492,10 +515,18 @@ const PinOverlayMarker: React.FC<PinOverlayMarkerProps> = ({
   let borderClass = 'border-white/80 bg-white/10';
   let badgeBg = 'bg-[#111318] text-white border-white/25';
 
-  if (tier === 'grail') {
+  if (chaserStatus === 'super_chaser') {
+    borderClass =
+      'border-fuchsia-400 bg-fuchsia-500/15 shadow-[0_0_0_1px_rgba(0,0,0,0.55)]';
+    badgeBg = 'bg-[#111318] text-fuchsia-300 border-fuchsia-400/90';
+  } else if (tier === 'grail') {
     borderClass =
       'border-amber-400 bg-amber-400/12 shadow-[0_0_0_1px_rgba(0,0,0,0.5)]';
     badgeBg = 'bg-[#111318] text-amber-300 border-amber-400/80';
+  } else if (chaserStatus === 'chaser') {
+    borderClass =
+      'border-violet-400 bg-violet-500/14 shadow-[0_0_0_1px_rgba(0,0,0,0.5)]';
+    badgeBg = 'bg-[#111318] text-violet-300 border-violet-400/85';
   } else if (tier === 'good') {
     borderClass =
       'border-emerald-400 bg-emerald-400/12 shadow-[0_0_0_1px_rgba(0,0,0,0.5)]';
@@ -511,6 +542,12 @@ const PinOverlayMarker: React.FC<PinOverlayMarkerProps> = ({
 
   // Flip badge below box if pin sits near top edge of photo
   const placeBadgeBelow = topPct < 9;
+  const chaserShortLabel =
+    chaserStatus === 'super_chaser'
+      ? 'SUPER CHASER'
+      : chaserStatus === 'chaser'
+        ? 'CHASER'
+        : null;
 
   return (
     <button
@@ -528,7 +565,7 @@ const PinOverlayMarker: React.FC<PinOverlayMarkerProps> = ({
       }}
       className={`absolute z-20 rounded-lg border-2 transition-all focus-visible:outline-2 focus-visible:outline-white ${borderClass}`}
     >
-      {/* Inverse-Scaled Price / Status Callout Badge */}
+      {/* Inverse-Scaled Price / Chaser / Status Callout Badge */}
       <div
         style={{
           transform: `translateX(-50%) scale(${labelInvScale})`,
@@ -542,15 +579,36 @@ const PinOverlayMarker: React.FC<PinOverlayMarkerProps> = ({
           <>
             <Loader2 className="h-3 w-3 animate-spin" />
             <span>
-              {pin.verificationStatus === 'requerying' ? 'Re-query' : 'Checking'}
+              {chaserShortLabel
+                ? `${chaserShortLabel} · ...`
+                : pin.verificationStatus === 'requerying'
+                  ? 'Re-query'
+                  : 'Checking'}
             </span>
           </>
         ) : val ? (
           <>
-            {tier === 'grail' && <Crown className="h-3 w-3 text-amber-400 shrink-0" />}
-            {tier === 'good' && <Star className="h-3 w-3 text-emerald-400 shrink-0" />}
+            {chaserStatus !== 'none' ? (
+              <Sparkles
+                className={`h-3 w-3 shrink-0 ${
+                  chaserStatus === 'super_chaser'
+                    ? 'text-fuchsia-300'
+                    : 'text-violet-300'
+                }`}
+              />
+            ) : tier === 'grail' ? (
+              <Crown className="h-3 w-3 text-amber-400 shrink-0" />
+            ) : tier === 'good' ? (
+              <Star className="h-3 w-3 text-emerald-400 shrink-0" />
+            ) : null}
+            {chaserShortLabel && (
+              <span className="tracking-tight font-bold">
+                {chaserStatus === 'super_chaser' ? 'SC' : 'CHASER'}
+              </span>
+            )}
             <span className="font-mono-tabular">
               ${Math.round(val.estimatedMedianUsd)}
+              {val.confidence === 'low' ? '?' : ''}
             </span>
             {isStale && (
               <Clock
@@ -564,6 +622,17 @@ const PinOverlayMarker: React.FC<PinOverlayMarkerProps> = ({
                 className="h-2.5 w-2.5 text-rose-400 shrink-0"
               />
             )}
+          </>
+        ) : chaserShortLabel ? (
+          <>
+            <Sparkles
+              className={`h-3 w-3 shrink-0 ${
+                chaserStatus === 'super_chaser'
+                  ? 'text-fuchsia-300'
+                  : 'text-violet-300'
+              }`}
+            />
+            <span>{chaserShortLabel}</span>
           </>
         ) : (
           <span>{pin.visualLabel}</span>

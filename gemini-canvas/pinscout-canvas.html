@@ -17,12 +17,16 @@
     --grail-hi: #F59E0B;
     --good: #047857;
     --good-hi: #10B981;
+    --chaser: #6D28D9;
+    --chaser-hi: #A78BFA;
+    --super: #A21CAF;
+    --super-hi: #E879F9;
     --warn: #DC2626;
     --stale: #C2410C;
   }
   * { box-sizing: border-box; }
   html, body {
-    margin: 0; padding: 0;
+    margin: 0; padding: 0; width: 100%; max-width: 100%; overflow-x: hidden;
     background: var(--bg); color: var(--fg);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
@@ -54,20 +58,21 @@
     font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
   }
   .btn-secondary:hover { background: var(--muted); }
-  main { max-width: 1200px; margin: 0 auto; padding: 16px 16px 84px; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 20px; }
+  main { max-width: 1200px; width: 100%; margin: 0 auto; padding: 16px 16px 84px; overflow-x: hidden; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 20px; min-width: 0; max-width: 100%; }
   .hero { max-width: 760px; margin: 12px auto; padding: 28px; }
   .hero h1 { margin: 8px 0 10px; font-size: clamp(24px, 4vw, 34px); line-height: 1.15; letter-spacing: -0.02em; }
   .hero p { margin: 0; color: var(--sub); font-size: 15px; line-height: 1.55; max-width: 58ch; }
   .hero-actions { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 10px; }
   .meta-line { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--sub); display: flex; flex-wrap: wrap; gap: 10px; }
   .status-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; margin-bottom: 16px; }
-  .workspace { display: grid; gap: 18px; grid-template-columns: 1fr; }
-  .stage-wrap { position: relative; border-radius: 18px; overflow: hidden; border: 1px solid var(--border); background: #14161B; }
-  .viewport { position: relative; width: 100%; max-height: 66vh; margin: 0 auto; overflow: hidden; touch-action: none; user-select: none; }
-  .transform-layer { position: relative; width: 100%; height: 100%; transform-origin: center center; transition: transform 140ms cubic-bezier(0.16,1,0.3,1); }
+  .workspace { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); width: 100%; }
+  .workspace > * { min-width: 0; max-width: 100%; }
+  .stage-wrap { position: relative; width: 100%; max-width: 100%; border-radius: 18px; overflow: hidden; border: 1px solid var(--border); background: #14161B; }
+  .viewport { position: relative; width: 100%; min-height: 240px; max-height: 66vh; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; user-select: none; }
+  .transform-layer { position: relative; display: inline-block; max-width: 100%; max-height: 66vh; line-height: 0; transform-origin: center center; transition: transform 140ms cubic-bezier(0.16,1,0.3,1); }
   .transform-layer.dragging { transition: none; }
-  .transform-layer img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; display: block; }
+  .transform-layer img { display: block; max-width: 100%; max-height: 66vh; width: auto; height: auto; pointer-events: none; }
   .zoom-bar { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 20; display: flex; justify-content: space-between; gap: 8px; pointer-events: none; }
   .zoom-pill { pointer-events: auto; display: flex; align-items: center; gap: 2px; background: rgba(255,255,255,0.94); border: 1px solid rgba(0,0,0,0.14); border-radius: 12px; padding: 3px; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
   .zoom-pill button { min-width: 38px; min-height: 38px; border: none; background: transparent; border-radius: 9px; font-size: 13px; font-weight: 700; color: var(--fg); padding: 0 8px; }
@@ -75,27 +80,42 @@
   .pin-box { position: absolute; z-index: 15; border-radius: 8px; border: 2px solid rgba(255,255,255,0.75); background: rgba(255,255,255,0.08); padding: 0; }
   .pin-box.grail { border-color: var(--grail-hi); background: rgba(245,158,11,0.14); }
   .pin-box.good { border-color: var(--good-hi); background: rgba(16,185,129,0.14); }
+  .pin-box.chaser { border-color: var(--chaser-hi); background: rgba(139,92,246,0.16); }
+  .pin-box.super_chaser { border-color: var(--super-hi); background: rgba(217,70,239,0.18); }
   .pin-box.verifying { border-color: #7DD3FC; background: rgba(56,189,248,0.15); }
   .pin-box.selected { box-shadow: 0 0 0 2px #fff; z-index: 25; }
   .pin-box.dot { border: 1px solid rgba(255,255,255,0.35); background: transparent; display: flex; align-items: center; justify-content: center; }
   .pin-dot-inner { width: 9px; height: 9px; border-radius: 50%; background: rgba(17,19,24,0.8); border: 1.5px solid #fff; }
   .pin-badge {
     position: absolute; left: 50%; bottom: calc(100% + 4px);
+    transform-origin: bottom center;
     background: #111318; color: #fff; border: 1px solid rgba(255,255,255,0.3);
-    border-radius: 6px; padding: 2px 6px; font-size: 11px; font-weight: 700;
+    border-radius: 6px; padding: 2px 6px; font-size: 11px; font-weight: 700; line-height: 1.2;
     white-space: nowrap; pointer-events: none; display: inline-flex; align-items: center; gap: 4px;
     box-shadow: 0 2px 6px rgba(0,0,0,0.35);
   }
-  .pin-badge.below { bottom: auto; top: calc(100% + 4px); }
+  .pin-badge.below { bottom: auto; top: calc(100% + 4px); transform-origin: top center; }
   .pin-badge.grail { color: #FCD34D; border-color: var(--grail-hi); }
   .pin-badge.good { color: #6EE7B7; border-color: var(--good-hi); }
-  .filmstrip { display: flex; gap: 8px; overflow-x: auto; margin-top: 10px; padding-bottom: 4px; }
-  .thumb-btn { display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 5px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); min-height: 48px; shrink: 0; text-align: left; }
+  .pin-badge.chaser { color: #DDD6FE; border-color: var(--chaser-hi); }
+  .pin-badge.super_chaser { color: #F5D0FE; border-color: var(--super-hi); }
+  .chaser-tag { display: inline-block; padding: 1px 5px; border-radius: 5px; font-size: 10px; font-weight: 800; letter-spacing: 0.01em; text-transform: uppercase; }
+  .chaser-tag.chaser { background: #EDE9FE; color: #5B21B6; }
+  .chaser-tag.super_chaser { background: #FAE8FF; color: #86198F; }
+  .chaser-banner { margin-top: 12px; padding: 10px 12px; border-radius: 12px; font-size: 12px; }
+  .chaser-banner.chaser { background: #F5F3FF; border: 1px solid #DDD6FE; color: #4C1D95; }
+  .chaser-banner.super_chaser { background: #FDF4FF; border: 1px solid #F5D0FE; color: #701A75; }
+  .preset-btn { min-height: 36px; padding: 6px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 12px; font-weight: 700; }
+  .preset-btn.active { border-color: var(--primary); background: #EFF6FF; color: var(--primary); }
+  .filmstrip { display: flex; gap: 8px; overflow-x: auto; max-width: 100%; margin-top: 10px; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+  .thumb-btn { display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 5px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); min-height: 48px; flex-shrink: 0; text-align: left; }
   .thumb-btn.active { border-color: var(--primary); background: #EFF6FF; }
   .thumb-btn img { width: 46px; height: 38px; border-radius: 8px; object-fit: cover; }
-  .finds-strip { display: flex; gap: 10px; overflow-x: auto; margin-top: 10px; padding-bottom: 4px; }
-  .find-card { min-width: 195px; max-width: 230px; display: flex; align-items: center; gap: 10px; padding: 9px; border-radius: 14px; border: 1px solid var(--border); background: var(--bg); text-align: left; }
+  .finds-strip { display: flex; gap: 10px; overflow-x: auto; max-width: 100%; margin-top: 10px; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+  .find-card { min-width: 195px; max-width: 240px; flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 9px; border-radius: 14px; border: 1px solid var(--border); background: var(--bg); text-align: left; }
   .find-card.active { border-color: var(--primary); background: #EFF6FF; }
+  .find-card.chaser { border-color: #C4B5FD; background: #F5F3FF; }
+  .find-card.super_chaser { border-color: #F0ABFC; background: #FDF4FF; }
   .find-card img { width: 44px; height: 44px; border-radius: 8px; background: #14161B; object-fit: contain; flex-shrink: 0; }
   .inspector-sheet { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; background: rgba(0,0,0,0.45); }
   .inspector-panel { width: 100%; max-height: 85vh; overflow-y: auto; background: var(--surface); border-radius: 24px 24px 0 0; padding: 12px 16px 24px; }
@@ -109,11 +129,23 @@
   .input { width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font-size: 13px; color: var(--fg); }
   .sources a { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-top: 1px solid var(--border); color: var(--primary); font-size: 12px; font-weight: 600; text-decoration: none; }
   .sources a:first-child { border-top: none; }
+  .compare-wrap { margin-top: 14px; display: grid; gap: 8px; }
+  .compare-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .compare-tile { border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--surface); display: flex; flex-direction: column; min-width: 0; }
+  .compare-stage { aspect-ratio: 1 / 1; width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #14161B; position: relative; }
+  .compare-stage.ref { background: #FFFFFF; }
+  .compare-stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .compare-stage.ref img { padding: 4px; }
+  .compare-fallback { width: 100%; height: 100%; padding: 12px; background: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; font-size: 11px; color: var(--sub); }
+  .compare-cap { border-top: 1px solid var(--border); padding: 7px 10px; font-size: 11px; font-weight: 600; color: var(--sub); display: flex; align-items: center; justify-content: space-between; gap: 4px; text-decoration: none; }
+  .compare-cap.link { color: var(--primary); }
+  .compare-cap span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   @media (min-width: 960px) {
     .nav { display: flex; }
     .bottom-nav { display: none; }
     main { padding: 24px 24px 40px; }
-    .workspace { grid-template-columns: 1.7fr 1fr; align-items: start; }
+    .workspace { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); align-items: start; }
     .inspector-sheet { position: static; background: none; display: block; }
     .inspector-panel { border-radius: 20px; border: 1px solid var(--border); max-height: none; padding: 20px; }
     .grab { display: none; }
@@ -148,17 +180,17 @@
 /* Gemini Canvas 1P runtime proxy pattern: leave empty inside gemini.google.com Canvas */
 const apiKey = "";
 
-const BUNDLE_VERSION = "pinscout-canvas-1.2.1";
+const BUNDLE_VERSION = "pinscout-canvas-1.5.1";
 const SETTINGS_KEY = "pinscout_canvas_settings_v1";
 const HISTORY_KEY = "pinscout_canvas_history_v1";
-const CACHE_KEY = "pinscout_canvas_price_cache_v1";
+const CACHE_KEY = "pinscout_canvas_price_cache_v3";
 const LOG_KEY = "pinscout_canvas_diag_logs_v1";
 const MAX_LOGS = 220;
 const BOOT_TS = Date.now();
 const MS_DAY = 86400000;
 const STALE_DAYS = 30;
 const GENERIC = new Set(["unknown","none","n/a","na","disney","disney pin","enamel pin","mickey","mickey mouse","minnie","stitch","princess","villain","castle","character","generic","pin"]);
-const RARITY_CUES = new Set(["le_text","limited_edition","pin_on_pin","hinged","spinner","slider","jumbo","loungefly","wdi_dec","dssh","cast_exclusive","3d_sculpted","stained_glass"]);
+const RARITY_CUES = new Set(["le_text","limited_edition","pin_on_pin","hinged","spinner","slider","jumbo","loungefly","wdi_dec","dssh","cast_exclusive","3d_sculpted","stained_glass","chaser","super_chaser"]);
 
 let logSeq = 0;
 let traceSeq = 0;
@@ -351,23 +383,33 @@ const state = {
   widerCrop: false,
   showRawLogs: false,
   logFeedback: "",
+  activeVerifyRunId: 0,
   fullRes: new Map(),
+  boardDetectCache: new Map(),
   triageCache: new Map()
 };
 
 logEvent("info", "boot", "app_initialized", { version: BUNDLE_VERSION, restoredLogs: diagLogs.length });
 
+function clampLookback(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 90;
+  return Math.max(7, Math.min(365, Math.round(n)));
+}
 function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+    const good = Number(s.goodMinUsd) >= 1 ? Number(s.goodMinUsd) : 15;
     return {
-      goodMinUsd: Number(s.goodMinUsd) >= 1 ? Number(s.goodMinUsd) : 15,
-      grailMinUsd: Number(s.grailMinUsd) >= 5 ? Math.max(Number(s.grailMinUsd), (Number(s.goodMinUsd)||15)+5) : 30,
+      goodMinUsd: good,
+      grailMinUsd: Number(s.grailMinUsd) >= 5 ? Math.max(Number(s.grailMinUsd), good + 5) : 30,
+      ebayLookbackDays: clampLookback(s.ebayLookbackDays),
+      verifyAllPins: s.verifyAllPins !== false,
       showCommonMarkers: s.showCommonMarkers !== false,
       showScrapperBadges: s.showScrapperBadges !== false,
       autoRefreshOver30Days: Boolean(s.autoRefreshOver30Days)
     };
-  } catch { return { goodMinUsd: 15, grailMinUsd: 30, showCommonMarkers: true, showScrapperBadges: true, autoRefreshOver30Days: false }; }
+  } catch { return { goodMinUsd: 15, grailMinUsd: 30, ebayLookbackDays: 90, verifyAllPins: true, showCommonMarkers: true, showScrapperBadges: true, autoRefreshOver30Days: false }; }
 }
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings)); } catch {} }
 function loadHistory() {
@@ -405,8 +447,10 @@ function buildCompositeKey(slots) {
 }
 function loadCacheMap() { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}"); } catch { return {}; } }
 function lookupCache(slots, cues, forceRefresh) {
-  const key = buildCompositeKey(slots);
-  if (!key) return { hit: false, reason: "unspecific_key" };
+  const baseKey = buildCompositeKey(slots);
+  if (!baseKey) return { hit: false, reason: "unspecific_key" };
+  const days = clampLookback(state.settings.ebayLookbackDays);
+  const key = `${baseKey}|ebay_${days}d`;
   const map = loadCacheMap();
   const rec = map[key];
   if (!rec) return { hit: false, reason: "miss" };
@@ -415,20 +459,22 @@ function lookupCache(slots, cues, forceRefresh) {
   if (forceRefresh) return { hit: false, reason: "forced_refresh" };
   if (state.settings.autoRefreshOver30Days && isStale) return { hit: false, reason: "auto_refresh_stale_30d" };
   const hasCue = (cues||[]).some(c => RARITY_CUES.has(norm(c).replace(/\s+/g,"_")));
-  if (hasCue && rec.estimatedMedianUsd < 15) return { hit: false, reason: "rarity_cue_conflict" };
+  if (hasCue && rec.estimatedMedianUsd < 15 && (!rec.chaserStatus || rec.chaserStatus === "none")) return { hit: false, reason: "rarity_cue_conflict" };
   return { hit: true, valuation: { ...rec, ageDays, isStaleOver30Days: isStale, fromCache: true } };
 }
 function saveCache(slots, val) {
-  const key = buildCompositeKey(slots);
-  if (!key || val.confidence !== "high" || !val.sources?.length || val.estimatedMedianUsd <= 0) {
+  const baseKey = buildCompositeKey(slots);
+  const days = clampLookback(val.ebayLookbackDays ?? state.settings.ebayLookbackDays);
+  const key = baseKey ? `${baseKey}|ebay_${days}d` : null;
+  if (!key || val.confidence !== "high" || val.pricingMode === "vision_estimate" || !val.sources?.length || val.estimatedMedianUsd <= 0) {
     logEvent("info", "cache", "save_skipped", { hasKey: Boolean(key), confidence: val.confidence, sources: val.sources?.length || 0, mode: val.pricingMode });
-    return { ...val, compositeKey: key };
+    return { ...val, compositeKey: key, ebayLookbackDays: days };
   }
   const map = loadCacheMap();
-  map[key] = { ...val, compositeKey: key, fromCache: true, ageDays: 0, isStaleOver30Days: false };
+  map[key] = { ...val, compositeKey: key, ebayLookbackDays: days, fromCache: true, ageDays: 0, isStaleOver30Days: false };
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(map)); logEvent("info", "cache", "save_written", { key }); }
   catch (e) { logEvent("warn", "cache", "save_storage_failed", { msg: e?.message }); }
-  return { ...val, compositeKey: key, ageDays: 0, isStaleOver30Days: false };
+  return { ...val, compositeKey: key, ebayLookbackDays: days, ageDays: 0, isStaleOver30Days: false };
 }
 function invalidateCache(key) {
   if (!key) return;
@@ -441,19 +487,31 @@ function esc(s) { return String(s??"").replace(/[&<>"']/g, ch => ({"&":"&amp;","
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 let stickyCanvasModel = null;
+const modelCooldownUntil = new Map();
+let searchCooldownUntil = 0;
+// Ordered strictly most capable to least capable (starting with Gemini 4 Hydrogen down to Flash Lite)
 const CANVAS_MODELS = [
+  { model: "gemini-4-hydrogen", supportsThinkingLevel: true },
   { model: "gemini-2.5-flash", supportsThinkingLevel: false },
   { model: "gemini-2.5-flash-preview-09-2025", supportsThinkingLevel: false },
   { model: "gemini-3.1-flash-lite", supportsThinkingLevel: false },
-  { model: "gemini-2.5-flash-lite", supportsThinkingLevel: false },
-  { model: "gemini-4-hydrogen", supportsThinkingLevel: true }
+  { model: "gemini-2.5-flash-lite", supportsThinkingLevel: false }
 ];
+
+function isModelCoolingDown(name) {
+  const until = modelCooldownUntil.get(name);
+  if (!until) return false;
+  if (Date.now() >= until) { modelCooldownUntil.delete(name); return false; }
+  return true;
+}
 
 async function callGemini(bodyBuilder, opName = "generate") {
   const traceId = `tr-${++traceSeq}`;
-  const ordered = stickyCanvasModel
+  const baseOrder = stickyCanvasModel
     ? [stickyCanvasModel, ...CANVAS_MODELS.filter(m => m.model !== stickyCanvasModel.model)]
     : CANVAS_MODELS;
+  const ready = baseOrder.filter(m => !isModelCoolingDown(m.model));
+  const ordered = ready.length ? ready : baseOrder;
 
   const attempts = [];
   for (const m of ordered) {
@@ -495,6 +553,7 @@ async function callGemini(bodyBuilder, opName = "generate") {
       if (res.ok) {
         const json = await res.json();
         const cand = json?.candidates?.[0];
+        modelCooldownUntil.delete(a.model);
         if (!stickyCanvasModel || stickyCanvasModel.model !== a.model) {
           stickyCanvasModel = { model: a.model, supportsThinkingLevel: a.supportsThinkingLevel };
           logEvent("info", "gemini", "model_locked", { model: a.model, op: opName });
@@ -527,18 +586,24 @@ async function callGemini(bodyBuilder, opName = "generate") {
       // Immediately move to next model on 400/403/404 (no wasted retry on same model)
       if (code === 400 || code === 401 || code === 403 || code === 404) {
         skipModel.add(a.model);
+        modelCooldownUntil.set(a.model, Date.now() + 300000);
         if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
         lastMsg = errJson?.error?.message || `Model ${a.model} unavailable (${code}).`;
         continue;
       }
 
-      // Transient 429/503/5xx: allow one retry then move on
+      // Transient 429/503/5xx: cool down exhausted model and move to next quota bucket
       if (code === 429 || code === 503 || code >= 500) {
         if (code === 429 && /exceeded your current quota|plan and billing/i.test(rawErrText)) {
           skipModel.add(a.model);
+          modelCooldownUntil.set(a.model, Date.now() + 60000);
+          if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
+        } else if (a.isRetry) {
+          modelCooldownUntil.set(a.model, Date.now() + 20000);
+          if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
         }
         lastMsg = code === 429
-          ? "Rate or quota limit reached briefly. Wait a few seconds and tap Retry."
+          ? "Rate or quota limit reached briefly. Wait a few seconds and tap Verify Unpriced / Retry."
           : "Gemini is experiencing a temporary traffic spike. Tap Retry Scan to try again.";
         continue;
       }
@@ -570,13 +635,18 @@ async function callGemini(bodyBuilder, opName = "generate") {
 function extractText(data) { return data?.candidates?.[0]?.content?.parts?.map(p => p.text||"").join("") || ""; }
 function extractSources(data) {
   const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-  const seen = new Set(), out = [];
+  const seen = new Set(), ebay = [], other = [];
   for (const c of chunks) {
     const uri = c?.web?.uri;
-    if (uri && !seen.has(uri)) { seen.add(uri); out.push({ title: c.web.title || "Market Source", uri }); }
-    if (out.length >= 5) break;
+    const title = c?.web?.title || "Market Source";
+    if (!uri || seen.has(uri)) continue;
+    if (/mercari\.com|\bmercari\b/i.test(`${uri} ${title}`)) continue;
+    seen.add(uri);
+    const entry = { title, uri };
+    if (/ebay\./i.test(uri) || /\bebay\b/i.test(title)) ebay.push(entry);
+    else other.push(entry);
   }
-  return out;
+  return [...ebay, ...other].slice(0, 5);
 }
 function extractJson(txt) {
   const m = txt.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -592,7 +662,9 @@ function scaleJpeg(img, maxEdge, q) {
   const c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(img.naturalWidth * s));
   c.height = Math.max(1, Math.round(img.naturalHeight * s));
-  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0, c.width, c.height);
   const dataUrl = c.toDataURL("image/jpeg", q);
   return { dataUrl, base64: dataUrl.split(",")[1] || "" };
 }
@@ -601,65 +673,198 @@ async function prepareFile(file) {
   logEvent("info", "image", "prepare_start", { name: file.name, type: file.type, bytes: file.size });
   const raw = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(new Error("FileReader failed")); r.readAsDataURL(file); });
   const img = await loadImg(raw);
-  const full = scaleJpeg(img, 2400, 0.92);
-  const triage = scaleJpeg(img, 1280, 0.82);
-  const prev = scaleJpeg(img, 1024, 0.78);
+  const maxDim = Math.max(img.naturalWidth, img.naturalHeight);
+  const isStd = /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(raw);
+  // Keep original photo untouched whenever <= 4096px to avoid an extra lossy JPEG re-compression pass
+  const fullRes = (maxDim <= 4096 && isStd) ? raw : scaleJpeg(img, 4096, 0.96).dataUrl;
+  const detect = scaleJpeg(img, 1024, 0.80);
+  const triage = scaleJpeg(img, 2048, 0.90);
+  const prev = scaleJpeg(img, 1600, 0.85);
   logEvent("info", "image", "prepare_done", {
     natural: `${img.naturalWidth}x${img.naturalHeight}`,
+    reencodedFullRes: !(maxDim <= 4096 && isStd),
+    detectB64Len: detect.base64.length,
     triageB64Len: triage.base64.length,
     previewLen: prev.dataUrl.length,
     ms: Date.now() - t0
   });
   return {
-    fullRes: full.dataUrl,
+    fullRes,
+    boardDetectBase64: detect.base64,
     triageBase64: triage.base64,
     previewDataUrl: prev.dataUrl,
     w: img.naturalWidth, h: img.naturalHeight
   };
 }
-async function cropPin(srcUrl, box, pad = 0.16, maxEdge = 384) {
+async function cropBoardRegion(srcUrl, box, pad = 0.04, maxEdge = 2048, quality = 0.90) {
   const img = await loadImg(srcUrl);
   const w = img.naturalWidth, h = img.naturalHeight;
   const [ymin, xmin, ymax, xmax] = box;
-  const bw = ((xmax-xmin)/1000)*w, bh = ((ymax-ymin)/1000)*h;
-  const sx = Math.max(0, Math.floor((xmin/1000)*w - bw*pad));
-  const sy = Math.max(0, Math.floor((ymin/1000)*h - bh*pad));
-  const ex = Math.min(w, Math.ceil((xmax/1000)*w + bw*pad));
-  const ey = Math.min(h, Math.ceil((ymax/1000)*h + bh*pad));
-  const cw = Math.max(16, ex - sx), ch = Math.max(16, ey - sy);
-  const sc = Math.min(2, maxEdge / Math.max(cw, ch));
+  const bw = ((xmax - xmin) / 1000) * w, bh = ((ymax - ymin) / 1000) * h;
+  const sx = Math.max(0, Math.floor((xmin / 1000) * w - bw * pad));
+  const sy = Math.max(0, Math.floor((ymin / 1000) * h - bh * pad));
+  const ex = Math.min(w, Math.ceil((xmax / 1000) * w + bw * pad));
+  const ey = Math.min(h, Math.ceil((ymax / 1000) * h + bh * pad));
+  const cw = Math.max(64, ex - sx), ch = Math.max(64, ey - sy);
+  const sc = Math.min(1, maxEdge / Math.max(cw, ch));
   const c = document.createElement("canvas");
-  c.width = Math.max(32, Math.round(cw * sc));
-  c.height = Math.max(32, Math.round(ch * sc));
+  c.width = Math.max(64, Math.round(cw * sc));
+  c.height = Math.max(64, Math.round(ch * sc));
   const ctx = c.getContext("2d");
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, sx, sy, cw, ch, 0, 0, c.width, c.height);
-  const dataUrl = c.toDataURL("image/jpeg", 0.9);
-  return { cropDataUrl: dataUrl, cropBase64: dataUrl.split(",")[1] || "" };
+  const dataUrl = c.toDataURL("image/jpeg", quality);
+  return {
+    base64: dataUrl.split(",")[1] || "",
+    appliedBox: [(sy / h) * 1000, (sx / w) * 1000, (ey / h) * 1000, (ex / w) * 1000],
+    w: c.width,
+    h: c.height
+  };
+}
+async function cropPin(srcUrl, box, pad = 0.08, maxEdge = 768, quality = 0.96) {
+  const img = await loadImg(srcUrl);
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const [ymin, xmin, ymax, xmax] = box;
+  const bw = ((xmax - xmin) / 1000) * w, bh = ((ymax - ymin) / 1000) * h;
+  const sx = Math.max(0, Math.floor((xmin / 1000) * w - bw * pad));
+  const sy = Math.max(0, Math.floor((ymin / 1000) * h - bh * pad));
+  const ex = Math.min(w, Math.ceil((xmax / 1000) * w + bw * pad));
+  const ey = Math.min(h, Math.ceil((ymax / 1000) * h + bh * pad));
+  const cw = Math.max(16, ex - sx), ch = Math.max(16, ey - sy);
+  // Preserve native 1:1 pixel sharpness (only tiny 1.25x lift if <128px; zero artificial 2.5x blur)
+  const maxDim = Math.max(cw, ch);
+  const sc = maxDim < 128 ? Math.min(1.25, 128 / maxDim) : Math.min(1, maxEdge / maxDim);
+  const c = document.createElement("canvas");
+  c.width = Math.max(48, Math.round(cw * sc));
+  c.height = Math.max(48, Math.round(ch * sc));
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, sx, sy, cw, ch, 0, 0, c.width, c.height);
+  const dataUrl = c.toDataURL("image/jpeg", quality);
+  return { cropDataUrl: dataUrl, cropBase64: dataUrl.split(",")[1] || "", w: c.width, h: c.height, nativeW: cw, nativeH: ch };
 }
 
+function normChaser(raw, ...hints) {
+  const s = String(raw || "").toLowerCase().replace(/[\s-]+/g, "_").trim();
+  if (s === "super_chaser" || s === "superchaser") return "super_chaser";
+  if (s === "chaser") return "chaser";
+  const all = hints.filter(Boolean).join(" ").toLowerCase();
+  if (/\bsuper[\s_-]*chaser\b/.test(all)) return "super_chaser";
+  if (/\bchaser\b/.test(all)) return "chaser";
+  return "none";
+}
+function chaserOf(pin) {
+  const fromVal = normChaser(pin.valuation?.chaserStatus, pin.valuation?.pinTitle, pin.valuation?.seriesOrEdition);
+  if (fromVal !== "none") return fromVal;
+  return normChaser(pin.chaserStatus, pin.visualLabel, pin.identitySlots?.seriesOrMaker, pin.identitySlots?.distinctiveCue, (pin.rarityCues||[]).join(" "));
+}
 function tierOf(pin) {
   const v = pin.valuation;
   if (!v) return "unverified";
-  if (v.confidence === "low" && v.estimatedMedianUsd >= state.settings.goodMinUsd) return "common";
   if (v.estimatedMedianUsd >= state.settings.grailMinUsd) return "grail";
   if (v.estimatedMedianUsd >= state.settings.goodMinUsd) return "good";
   return "common";
 }
+function isTarget(pin) {
+  const t = tierOf(pin);
+  return t === "grail" || t === "good" || chaserOf(pin) !== "none";
+}
+function clampBox(raw) {
+  if (!Array.isArray(raw) || raw.length !== 4) return null;
+  const nums = raw.map(Number);
+  if (nums.some(n => !Number.isFinite(n))) return null;
+  const y1 = Math.max(0, Math.min(990, Math.round(nums[0])));
+  const x1 = Math.max(0, Math.min(990, Math.round(nums[1])));
+  const y2 = Math.max(y1 + 10, Math.min(1000, Math.round(nums[2])));
+  const x2 = Math.max(x1 + 10, Math.min(1000, Math.round(nums[3])));
+  return [y1, x1, y2, x2];
+}
+function projectBoxFromRegion(localBox, regionBox) {
+  const [ry1, rx1, ry2, rx2] = regionBox;
+  const rH = Math.max(1, ry2 - ry1), rW = Math.max(1, rx2 - rx1);
+  return clampBox([
+    ry1 + (localBox[0] / 1000) * rH,
+    rx1 + (localBox[1] / 1000) * rW,
+    ry1 + (localBox[2] / 1000) * rH,
+    rx1 + (localBox[3] / 1000) * rW
+  ]) || localBox;
+}
+function boxIoU(a, b) {
+  const y1 = Math.max(a[0], b[0]), x1 = Math.max(a[1], b[1]);
+  const y2 = Math.min(a[2], b[2]), x2 = Math.min(a[3], b[3]);
+  const inter = Math.max(0, y2 - y1) * Math.max(0, x2 - x1);
+  if (inter <= 0) return 0;
+  const areaA = Math.max(1, (a[2] - a[0]) * (a[3] - a[1]));
+  const areaB = Math.max(1, (b[2] - b[0]) * (b[3] - b[1]));
+  return inter / (areaA + areaB - inter);
+}
+function parsePrice(val, fallback) {
+  if (typeof val === "string") {
+    const cleaned = val.replace(/[^0-9.]/g, "");
+    if (cleaned) { const p = Number(cleaned); if (Number.isFinite(p) && p >= 0) return Math.round(p * 100) / 100; }
+  }
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : fallback;
+}
+function lookbackWindow() {
+  const days = clampLookback(state.settings.ebayLookbackDays);
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - days * MS_DAY);
+  return { days, todayIso: now.toISOString().slice(0, 10), cutoffIso: cutoff.toISOString().slice(0, 10) };
+}
 
-async function runTriage(photoId, base64) {
+async function detectBoardRegion(base64) {
+  const t0 = Date.now();
   const prompt = [
-    "Locate EVERY individual collectible enamel pin visible in this photo.",
-    "Return tight normalized [ymin, xmin, ymax, xmax] (0-1000) boxes around each pin.",
+    "Return ONE bounding box [ymin, xmin, ymax, xmax] normalized 0-1000 enclosing ALL collectible enamel/lapel pins visible in this photo (the entire pin board, cork board, lanyard, fabric display, or loose pins).",
+    "Exclude unrelated background (shelves, hats, counters, floor, walls, people) without clipping ANY pin near the board edges.",
+    "If pins already fill almost the entire frame, return [0, 0, 1000, 1000]. If no pins are visible, return found=false."
+  ].join("\n");
+  try {
+    const data = await callGemini((fallback) => ({
+      contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: base64 } }, { text: prompt }] }],
+      generationConfig: {
+        ...(fallback ? {} : { thinkingConfig: { thinkingLevel: "LOW" } }),
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            found: { type: "BOOLEAN" },
+            regionBox: { type: "ARRAY", items: { type: "INTEGER" } }
+          },
+          required: ["found", "regionBox"]
+        }
+      }
+    }), "stage1a_board_region");
+    const parsed = JSON.parse(extractText(data) || "{}");
+    const box = parsed.found === false ? null : clampBox(parsed.regionBox);
+    if (box && (box[3] - box[1] < 100 || box[2] - box[0] < 100)) return null;
+    logEvent("info", "stage1a", "board_region_done", { regionBox: box, ms: Date.now() - t0 });
+    return box;
+  } catch (e) {
+    logEvent("warn", "stage1a", "board_region_skipped", { msg: e?.message });
+    return null;
+  }
+}
+
+async function runTriage(photoId, base64, regionBox = null) {
+  const prompt = [
+    "Locate EVERY SINGLE individual collectible enamel/lapel pin visible in this image (cork board, cast board, lanyard, fabric display, or loose arrangement).",
+    "Scan systematically ROW BY ROW from top-left to bottom-right so you do NOT miss any pin — including small pins, dark pins, corner/edge pins, side-panel pins, or tight clusters.",
+    "Return a TIGHT normalized [ymin, xmin, ymax, xmax] (0-1000) box around each single pin (exclude neighboring pins and empty board space).",
     "Include 5 visual identity slots strictly from pixels: character, subject, seriesOrMaker, editionTier (open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown), distinctiveCue.",
-    "Include rarityCues from: le_text, limited_edition, pin_on_pin, hinged, spinner, slider, jumbo, loungefly, wdi_dec, dssh, cast_exclusive, 3d_sculpted, stained_glass.",
-    "Mark up to 6 highest-potential pins as triagePriority='candidate'; mark others 'common'."
+    "Include rarityCues from: le_text, limited_edition, pin_on_pin, hinged, spinner, slider, jumbo, loungefly, wdi_dec, dssh, cast_exclusive, 3d_sculpted, stained_glass, chaser, super_chaser.",
+    "CHASER & SUPER CHASER DETECTION (CRITICAL): Set chaserStatus='super_chaser' for Disney Parks Hidden Disney / Hidden Mickey Super Chaser wave finale pins, 'chaser' for Chaser variants (monochromatic silver/all-metal Hidden Mickey/Disney chasers, silver silhouettes, mystery box chasers), or 'none' otherwise — even if low-priced.",
+    "HIGH-RECALL PRIORITY RANKING (NO 6-PIN CAP — include every pin): Assign scanPriority (1, 2, or 3) to every pin:",
+    "- scanPriority=1: Any Chaser/Super Chaser, LE/LR, Loungefly/BoxLunch/WDI/DSSH, pin-on-pin/3D/spinner/hinged/stained glass, jumbo, retro/anniversary, Haunted Mansion, villains, Stitch, Figment, Star Wars, or standout character showcase.",
+    "- scanPriority=2: Mystery pack pins, colored Hidden Disney/Mickey pins, attraction/snack/ear hat pins, or any pin whose edition cannot be ruled out from a board view.",
+    "- scanPriority=3: Plain generic open-edition icons, basic letters/symbols, or obvious starter pins."
   ].join("\n");
   const t0 = Date.now();
   const data = await callGemini((fallback) => ({
     contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: base64 } }, { text: prompt }] }],
     generationConfig: {
-      ...(fallback ? {} : { thinkingConfig: { thinkingLevel: "LOW" } }),
+      ...(fallback ? {} : { thinkingConfig: { thinkingLevel: "MEDIUM" } }),
       responseMimeType: "application/json",
       responseSchema: {
         type: "OBJECT",
@@ -680,17 +885,18 @@ async function runTriage(photoId, base64) {
                   required: ["character","subject","seriesOrMaker","editionTier","distinctiveCue"]
                 },
                 rarityCues: { type: "ARRAY", items: { type: "STRING" } },
-                triagePriority: { type: "STRING" },
+                chaserStatus: { type: "STRING" },
+                scanPriority: { type: "INTEGER" },
                 triageReason: { type: "STRING" }
               },
-              required: ["box2d","visualLabel","identitySlots","rarityCues","triagePriority","triageReason"]
+              required: ["box2d","visualLabel","identitySlots","rarityCues","chaserStatus","scanPriority","triageReason"]
             }
           }
         },
         required: ["pins"]
       }
     }
-  }), "stage1_triage");
+  }), "stage1b_triage");
   const rawTxt = extractText(data);
   let parsed;
   try {
@@ -699,75 +905,185 @@ async function runTriage(photoId, base64) {
     logEvent("error", "stage1", "json_parse_failed", { msg: e?.message, preview: rawTxt.slice(0, 320) });
     throw new Error("Stage 1 returned malformed JSON. Tap Retry Scan.");
   }
-  const pins = (parsed.pins || []).map((item, i) => ({
-    pinId: `${photoId}-pin-${i+1}`,
-    photoId,
-    box2d: item.box2d.map((n, idx) => idx < 2 ? Math.max(0, Math.min(990, Math.round(n))) : Math.max(10, Math.min(1000, Math.round(n)))),
-    visualLabel: item.visualLabel || "Collectible Pin",
-    identitySlots: item.identitySlots || {},
-    rarityCues: item.rarityCues || [],
-    triagePriority: String(item.triagePriority).toLowerCase() === "candidate" ? "candidate" : "common",
-    triageReason: item.triageReason || "",
-    verificationStatus: "idle"
-  }));
-  const candCount = pins.filter(p => p.triagePriority === "candidate").length;
-  logEvent("info", "stage1", "triage_done", { photoId, totalPins: pins.length, candidates: candCount, ms: Date.now() - t0 });
+  const pins = [];
+  for (let i = 0; i < (parsed.pins || []).length; i++) {
+    const item = parsed.pins[i];
+    const localBox = clampBox(item?.box2d);
+    if (!localBox) continue;
+    const box2d = regionBox ? projectBoxFromRegion(localBox, regionBox) : localBox;
+    if (pins.some(ex => boxIoU(ex.box2d, box2d) > 0.72)) continue;
+    const visualLabel = item.visualLabel || "Collectible Pin";
+    const identitySlots = item.identitySlots || {};
+    const rarityCues = Array.isArray(item.rarityCues) ? item.rarityCues.map(String).filter(Boolean) : [];
+    const chaserStatus = normChaser(item.chaserStatus, visualLabel, identitySlots.seriesOrMaker, identitySlots.distinctiveCue, rarityCues.join(" "));
+    if (chaserStatus !== "none" && !rarityCues.includes(chaserStatus)) rarityCues.push(chaserStatus);
+    const pNum = Number(item.scanPriority);
+    const scanPriority = chaserStatus !== "none" ? 1 : (pNum === 1 || pNum === 2 || pNum === 3 ? pNum : 2);
+    pins.push({
+      pinId: `${photoId}-pin-${pins.length + 1}`,
+      photoId,
+      box2d,
+      visualLabel,
+      identitySlots,
+      rarityCues,
+      chaserStatus,
+      scanPriority,
+      triagePriority: (scanPriority === 1 || chaserStatus !== "none") ? "candidate" : "common",
+      triageReason: item.triageReason || "",
+      verificationStatus: "idle"
+    });
+  }
+  const rankPin = p => p.chaserStatus === "super_chaser" ? 0 : p.chaserStatus === "chaser" ? 1 : (p.scanPriority || 2) + 1;
+  pins.sort((a, b) => rankPin(a) - rankPin(b));
+  const p1Count = pins.filter(p => p.scanPriority === 1).length;
+  const chaserCount = pins.filter(p => p.chaserStatus !== "none").length;
+  logEvent("info", "stage1", "triage_done", { photoId, usedRegionCrop: Boolean(regionBox), totalPins: pins.length, p1Count, chasers: chaserCount, ms: Date.now() - t0 });
   return pins;
 }
 
-function buildValObj(parsed, sources, pricingMode) {
-  const low = Number(parsed.estimatedLowUsd) || 5;
-  const med = Number(parsed.estimatedMedianUsd) || Math.max(low, 8);
-  const high = Number(parsed.estimatedHighUsd) || Math.max(med, 12);
-  let conf = parsed.confidence || "medium";
+function buildEbaySoldUrl(pinTitle, seriesOrEdition, customQuery) {
+  const raw = (customQuery || "").trim()
+    ? customQuery.trim()
+    : [pinTitle, seriesOrEdition && !/unverified|unknown/i.test(seriesOrEdition) ? seriesOrEdition : ""].filter(Boolean).join(" ");
+  const cleaned = raw.replace(/[^\w\s-]/g, " ").replace(/\s+/g, " ").trim();
+  const q = /\bpin\b/i.test(cleaned) ? cleaned : `${cleaned} disney pin`.trim();
+  return `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(q.slice(0, 95))}&LH_Sold=1&LH_Complete=1`;
+}
+function sanitizeRefImageUrl(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:") return "";
+    if (/mercari\.com|favicon|logo|sprite|blank\.gif|placeholder|ebaystatic\.com|\.svg(?:\?|$)/i.test(u.href)) return "";
+    let href = u.href;
+    if (u.hostname.endsWith("ebayimg.com")) {
+      href = href.replace(/\/s-l(140|200|225|300)\.(jpg|jpeg|png|webp)/i, "/s-l500.$2");
+    }
+    return href;
+  } catch { return ""; }
+}
+function sanitizeRefPageUrl(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:") return "";
+    if (/mercari\.com/i.test(u.hostname)) return "";
+    return u.href;
+  } catch { return ""; }
+}
+function hostLabel(raw, fallback) {
+  try { return new URL(raw).hostname.replace(/^www\./, ""); } catch { return fallback; }
+}
+
+function extractImgFromGrounding(data) {
+  try {
+    const raw = JSON.stringify(data?.candidates?.[0]?.groundingMetadata || {});
+    const m = raw.match(/https:\/\/i\.ebayimg\.com\/images\/g\/[A-Za-z0-9~_-]+\/s-l\d+\.(?:jpg|jpeg|png|webp)/i);
+    if (m?.[0]) return sanitizeRefImageUrl(m[0]);
+  } catch {}
+  return "";
+}
+
+function buildValObj(parsed, sources, pricingMode, fallbackChaser = "none", lookbackDays = clampLookback(state.settings.ebayLookbackDays), groundingImg = "") {
+  const low = parsePrice(parsed.estimatedLowUsd, 5);
+  const med = parsePrice(parsed.estimatedMedianUsd, Math.max(low, 8));
+  const high = parsePrice(parsed.estimatedHighUsd, Math.max(med, 12));
+  let conf = String(parsed.confidence || "medium").toLowerCase();
+  if (conf !== "high" && conf !== "medium" && conf !== "low") conf = "medium";
   if (pricingMode === "vision_estimate" && conf === "high") conf = "medium";
+  const pinTitle = parsed.pinTitle || "Collectible Pin";
+  const seriesOrEdition = parsed.seriesOrEdition || "Unverified Series";
+  const slots = parsed.identitySlots || {};
+  const chaserFromModel = normChaser(parsed.chaserStatus, pinTitle, seriesOrEdition, slots.seriesOrMaker, slots.distinctiveCue);
+  const chaserStatus = chaserFromModel !== "none" ? chaserFromModel : (fallbackChaser || "none");
+  const ebaySearchUrl = buildEbaySoldUrl(pinTitle, seriesOrEdition, parsed.ebaySearchQuery);
+  const referenceImageUrl = sanitizeRefImageUrl(parsed.referenceImageUrl) || groundingImg;
+  const referenceImageSourceUrl = sanitizeRefPageUrl(parsed.referencePageUrl) || sources[0]?.uri || ebaySearchUrl;
+  const referenceImageSourceTitle = hostLabel(referenceImageSourceUrl, sources[0]?.title || "eBay Sold Search");
   const val = {
-    pinTitle: parsed.pinTitle || "Collectible Pin",
-    seriesOrEdition: parsed.seriesOrEdition || "Unverified Series",
+    pinTitle,
+    seriesOrEdition,
+    chaserStatus,
+    ebayLookbackDays: lookbackDays,
     estimatedLowUsd: Math.min(low, med),
     estimatedMedianUsd: med,
     estimatedHighUsd: Math.max(high, med),
     confidence: conf,
     scrapperRisk: parsed.scrapperRisk || "low",
     scrapperCheckTips: Array.isArray(parsed.scrapperCheckTips) ? parsed.scrapperCheckTips.slice(0, 3) : [],
-    pricingSummary: parsed.pricingSummary || "",
+    pricingSummary: parsed.pricingSummary || `Estimated from eBay sold sales over the last ${lookbackDays} days.`,
     pricingMode,
     sources,
+    referenceImageUrl,
+    referenceImageSourceUrl,
+    referenceImageSourceTitle,
+    ebaySearchUrl,
     verifiedAt: new Date().toISOString(),
     ageDays: 0,
     isStaleOver30Days: false,
     fromCache: false
   };
-  return saveCache(parsed.identitySlots || {}, val);
+  return saveCache(slots, val);
 }
 
-async function verifyCropLive(cropBase64, hintText, isDeep) {
+async function verifyCropLive(cropBase64, opts = {}) {
+  const { userHint = "", rejectedTitle = "", isDeep = false, fallbackChaser = "none" } = opts;
   const op = isDeep ? "requery_pin" : "stage2_single";
+  const { days, todayIso, cutoffIso } = lookbackWindow();
+  const guidance = isDeep
+    ? [
+        "BLIND VISUAL RE-IDENTIFICATION REQUIRED:",
+        rejectedTitle
+          ? `- The user REJECTED or doubted the previous match ("${rejectedTitle}"). DO NOT reuse or anchor on "${rejectedTitle}" unless every micro-detail in these pixels strictly proves it.`
+          : "- Perform a fresh visual identification from scratch.",
+        "- FIRST inspect EVERY tiny detail in this high-resolution crop: look closely inside ears, face, eyes, chest, hands, feet, small hearts/apples/characters/emblems, colors, borders, and any text.",
+        "- THEN search Google/eBay/PinPics using those exact observed visual details to find the true pin.",
+        userHint ? `- USER CLUE: "${userHint}". Prioritize this clue alongside the pixels.` : ""
+      ]
+    : [
+        "INDEPENDENT HIGH-RES CROP INSPECTION:",
+        "- Inspect EVERY tiny detail in this zoomed crop from scratch (faces/art inside ears, chest/feet motifs, exact colors, logos, text) BEFORE searching eBay/PinPics.",
+        userHint ? `- USER CLUE: "${userHint}".` : ""
+      ];
+
   const makePrompt = (withSearch) => [
     "You are an expert Disneyland collectible enamel pin appraiser.",
     withSearch
-      ? "Use Google Search to find REAL recent sold/completed secondary-market prices (eBay sold, Mercari sold, PinPics). Ignore inflated unsold asking prices."
-      : "Estimate a realistic conservative secondary-market sold price range from the pin pixels and Disney collector edition cues (note in pricingSummary that this is a visual estimate without live web search).",
-    hintText ? `Clue: ${hintText}` : "",
+      ? `Analyze this high-resolution zoomed pin crop and use Google Search to identify the exact pin and find REAL eBay completed/sold listings from the last ${days} days (${cutoffIso} to ${todayIso}).`
+      : `Analyze this high-resolution zoomed pin crop and estimate a realistic conservative eBay sold price range (last ${days} days) from the pixels and Disney collector edition cues (note in pricingSummary that this is a visual estimate without live web search).`,
+    ...guidance,
+    `PRICING SOURCE RULE: Use ONLY eBay completed/sold sales from the last ${days} days (${cutoffIso} through ${todayIso}). DO NOT use Mercari or Mercari prices under any circumstances. Ignore inflated unsold Buy It Now asking prices. (You may use PinPics only to confirm pin identity/chaser status.)`,
+    "CHASER / SUPER CHASER RULE: Explicitly set chaserStatus='super_chaser' (Hidden Disney/Mickey Super Chaser), 'chaser' (monochromatic silver Hidden Mickey/Disney chaser or mystery box chaser), or 'none' even if sold value is low.",
+    "REFERENCE PHOTO RULE: If Google Search returns a direct https:// product image URL of the matched pin (such as https://i.ebayimg.com/images/g/.../s-l500.jpg or a PinPics image), include it in referenceImageUrl; otherwise leave referenceImageUrl as an empty string (NEVER guess or invent a URL).",
     "Respond ONLY with a ```json block:",
-    '{"pinTitle":"","seriesOrEdition":"","identitySlots":{"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":""},"estimatedLowUsd":10,"estimatedMedianUsd":15,"estimatedHighUsd":22,"confidence":"high|medium|low","scrapperRisk":"low|elevated|high","scrapperCheckTips":["","",""],"pricingSummary":""}'
+    `{"pinTitle":"","seriesOrEdition":"","chaserStatus":"none|chaser|super_chaser","identitySlots":{"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":"micro-details seen in pixels"},"estimatedLowUsd":10,"estimatedMedianUsd":15,"estimatedHighUsd":22,"confidence":"high|medium|low","scrapperRisk":"low|elevated|high","scrapperCheckTips":["","",""],"pricingSummary":"1-2 sentences on eBay sold sales in the last ${days} days and chaser/tier status.","referenceImageUrl":"","referencePageUrl":"","ebaySearchQuery":"concise 4-8 word eBay search query"}`
   ].filter(Boolean).join("\n");
 
   let data, mode = "live_search";
-  try {
-    data = await callGemini((fallback) => ({
-      contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: cropBase64 } }, { text: makePrompt(true) }] }],
-      tools: [{ googleSearch: {} }],
-      generationConfig: fallback ? {} : { thinkingConfig: { thinkingLevel: isDeep ? "MEDIUM" : "LOW" } }
-    }), `${op}_search`);
-  } catch (e) {
-    if (!e.canFallbackWithoutSearch) throw e;
-    logEvent("warn", "stage2", "search_unavailable_fallback_vision", { op, status: e.status, isQuota: e.isQuota });
+  const thinkLvl = isDeep ? "HIGH" : "MEDIUM";
+  const skipSearch = !isDeep && Date.now() < searchCooldownUntil;
+  const runVision = async () => {
     mode = "vision_estimate";
-    data = await callGemini((fallback) => ({
+    return callGemini((fallback) => ({
       contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: cropBase64 } }, { text: makePrompt(false) }] }],
-      generationConfig: { ...(fallback ? {} : { thinkingConfig: { thinkingLevel: isDeep ? "MEDIUM" : "LOW" } }), responseMimeType: "application/json" }
+      generationConfig: { ...(fallback ? {} : { thinkingConfig: { thinkingLevel: thinkLvl } }), responseMimeType: "application/json" }
     }), `${op}_vision`);
+  };
+  if (skipSearch) {
+    data = await runVision();
+  } else {
+    try {
+      data = await callGemini((fallback) => ({
+        contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: cropBase64 } }, { text: makePrompt(true) }] }],
+        tools: [{ googleSearch: {} }],
+        generationConfig: fallback ? {} : { thinkingConfig: { thinkingLevel: thinkLvl } }
+      }), `${op}_search`);
+    } catch (e) {
+      if (!e.canFallbackWithoutSearch) throw e;
+      if (e.isQuota) searchCooldownUntil = Date.now() + 60000;
+      logEvent("warn", "stage2", "search_unavailable_fallback_vision", { op, status: e.status, isQuota: e.isQuota });
+      data = await runVision();
+    }
   }
   const rawTxt = extractText(data);
   const parsed = extractJson(rawTxt);
@@ -775,56 +1091,25 @@ async function verifyCropLive(cropBase64, hintText, isDeep) {
     logEvent("error", "stage2", "single_parse_failed", { op, mode, preview: rawTxt.slice(0, 320) });
     throw new Error("Could not parse valuation response.");
   }
-  return buildValObj(parsed, mode === "live_search" ? extractSources(data) : [], mode);
+  return buildValObj(parsed, mode === "live_search" ? extractSources(data) : [], mode, isDeep ? "none" : fallbackChaser, days, mode === "live_search" ? extractImgFromGrounding(data) : "");
 }
 
-async function verifyBatchLive(items) {
-  if (items.length === 1) return new Map([[items[0].pin.pinId, await verifyCropLive(items[0].cropBase64, `${items[0].pin.visualLabel} (${items[0].pin.identitySlots?.seriesOrMaker||""})`, false)]]);
-  const makeParts = (withSearch) => [
-    ...items.flatMap((it, idx) => [
-      { text: `PIN #${idx+1} (pinId="${it.pin.pinId}"): guess="${it.pin.visualLabel}", series="${it.pin.identitySlots?.seriesOrMaker||"unknown"}"` },
-      { inlineData: { mimeType: "image/jpeg", data: it.cropBase64 } }
-    ]),
-    { text: [
-      `Appraise these ${items.length} Disneyland enamel pins.`,
-      withSearch ? "Use Google Search for real sold prices (eBay/Mercari sold)." : "Estimate realistic conservative sold ranges visually (note in pricingSummary that this is a visual estimate).",
-      'Respond ONLY with ```json: {"valuations":[{"pinId":"","pinTitle":"","seriesOrEdition":"","identitySlots":{"character":"","subject":"","seriesOrMaker":"","editionTier":"open|hidden_mickey|mystery|limited_release|limited_edition|cast_exclusive|unknown","distinctiveCue":""},"estimatedLowUsd":10,"estimatedMedianUsd":15,"estimatedHighUsd":22,"confidence":"high|medium|low","scrapperRisk":"low|elevated|high","scrapperCheckTips":["",""],"pricingSummary":""}]}'
-    ].join("\n") }
-  ];
-  let data, mode = "live_search";
-  try {
-    data = await callGemini((fallback) => ({
-      contents: [{ parts: makeParts(true) }],
-      tools: [{ googleSearch: {} }],
-      generationConfig: fallback ? {} : { thinkingConfig: { thinkingLevel: "LOW" } }
-    }), "stage2_batch_search");
-  } catch (e) {
-    if (!e.canFallbackWithoutSearch) throw e;
-    logEvent("warn", "stage2", "batch_search_unavailable_fallback_vision", { count: items.length, status: e.status, isQuota: e.isQuota });
-    mode = "vision_estimate";
-    data = await callGemini((fallback) => ({
-      contents: [{ parts: makeParts(false) }],
-      generationConfig: { ...(fallback ? {} : { thinkingConfig: { thinkingLevel: "LOW" } }), responseMimeType: "application/json" }
-    }), "stage2_batch_vision");
+function stopVerification() {
+  state.activeVerifyRunId++;
+  if (state.session) {
+    for (const ph of state.session.photos) {
+      for (const pin of ph.pins) {
+        if (pin.verificationStatus === "verifying") pin.verificationStatus = "idle";
+      }
+    }
   }
-  const rawTxt = extractText(data);
-  const parsed = extractJson(rawTxt);
-  const list = Array.isArray(parsed?.valuations) ? parsed.valuations : [];
-  if (!list.length) {
-    logEvent("warn", "stage2", "batch_empty_or_unparsed", { mode, expected: items.length, preview: rawTxt.slice(0, 320) });
-  }
-  const srcs = mode === "live_search" ? extractSources(data) : [];
-  const out = new Map();
-  list.forEach((rec, idx) => {
-    const it = items.find(x => x.pin.pinId === rec.pinId) || items[idx];
-    if (it && !out.has(it.pin.pinId)) out.set(it.pin.pinId, buildValObj(rec, srcs, mode));
-  });
-  logEvent("info", "stage2", "batch_chunk_done", { mode, expected: items.length, matched: out.size, sources: srcs.length });
-  return out;
+  logEvent("info", "stage2", "verification_stopped_by_user");
+  render();
 }
 
 async function processPhotos(files, append = false) {
   if (!files || !files.length) return;
+  state.activeVerifyRunId++;
   state.error = ""; state.tab = "scan";
   const picked = Array.from(files).slice(0, 6);
   logEvent("info", "pipeline", "photos_selected", { count: picked.length, append });
@@ -840,6 +1125,7 @@ async function processPhotos(files, append = false) {
   const newPhotos = prepared.map(({ name, p }) => {
     const photoId = `ph-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,6)}`;
     state.fullRes.set(photoId, p.fullRes);
+    state.boardDetectCache.set(photoId, p.boardDetectBase64);
     state.triageCache.set(photoId, p.triageBase64);
     return { photoId, name, previewDataUrl: p.previewDataUrl, naturalWidth: p.w, naturalHeight: p.h, triageStatus: "scanning", pins: [] };
   });
@@ -859,20 +1145,45 @@ async function processPhotos(files, append = false) {
 async function scanSinglePhoto(photo) {
   photo.triageStatus = "scanning"; photo.triageError = ""; render();
   try {
-    const b64 = state.triageCache.get(photo.photoId);
-    const pins = await runTriage(photo.photoId, b64);
+    const fullSrc = state.fullRes.get(photo.photoId) || photo.previewDataUrl;
+    const detectB64 = state.boardDetectCache.get(photo.photoId);
+    let triageB64 = state.triageCache.get(photo.photoId);
+    let appliedRegion = null;
+
+    if (detectB64 && fullSrc) {
+      const regionBox = await detectBoardRegion(detectB64);
+      if (regionBox) {
+        const areaFrac = ((regionBox[2] - regionBox[0]) * (regionBox[3] - regionBox[1])) / 1000000;
+        if (areaFrac > 0.04 && areaFrac < 0.78) {
+          const croppedRegion = await cropBoardRegion(fullSrc, regionBox, 0.04, 2048, 0.90);
+          triageB64 = croppedRegion.base64;
+          appliedRegion = croppedRegion.appliedBox;
+          logEvent("info", "stage1a", "board_cropped", {
+            photoId: photo.photoId,
+            areaPct: Math.round(areaFrac * 100),
+            dims: `${croppedRegion.w}x${croppedRegion.h}`
+          });
+        }
+      }
+    }
+
+    const pins = await runTriage(photo.photoId, triageB64, appliedRegion);
     photo.triageStatus = "done"; photo.pins = pins;
     saveHistory(state.session); render();
-    const cands = pins.filter(p => p.triagePriority === "candidate");
-    await verifyPinsBatch(cands, false);
+
+    const queuePins = state.settings.verifyAllPins
+      ? pins
+      : pins.filter((p, idx) => p.triagePriority === "candidate" || p.scanPriority === 1 || chaserOf(p) !== "none" || idx < 10);
+    await verifyPinsQueue(queuePins, false);
   } catch (e) {
     logEvent("error", "stage1", "scan_photo_failed", { photoId: photo.photoId, msg: e?.message });
     photo.triageStatus = "error"; photo.triageError = e.message; state.error = e.message; render();
   }
 }
 
-async function verifyPinsBatch(pins, forceRefresh) {
+async function verifyPinsQueue(pins, forceRefresh) {
   if (!pins.length) return;
+  const runId = ++state.activeVerifyRunId;
   const queue = [];
   let cacheHits = 0;
   for (const pin of pins) {
@@ -885,41 +1196,81 @@ async function verifyPinsBatch(pins, forceRefresh) {
         logEvent("info", "cache", "lookup_bypass", { pinId: pin.pinId, reason: hit.reason });
       }
       pin.verificationStatus = "verifying";
+      pin.errorMessage = "";
       queue.push(pin);
     }
   }
-  logEvent("info", "stage2", "verify_start", { total: pins.length, cacheHits, uncached: queue.length, forceRefresh: Boolean(forceRefresh) });
+  logEvent("info", "stage2", "verify_start", { total: pins.length, cacheHits, uncached: queue.length, forceRefresh: Boolean(forceRefresh), verifyAll: state.settings.verifyAllPins });
   render();
-  const croppedQueue = [];
-  for (const pin of queue) {
-    try {
-      const src = state.fullRes.get(pin.photoId) || state.session.photos.find(p => p.photoId === pin.photoId)?.previewDataUrl;
-      const { cropDataUrl, cropBase64 } = await cropPin(src, pin.box2d, 0.16, 384);
-      pin.cropDataUrl = cropDataUrl;
-      croppedQueue.push({ pin, cropBase64 });
-    } catch (e) {
-      logEvent("error", "image", "crop_failed", { pinId: pin.pinId, box2d: pin.box2d, msg: e?.message });
-      pin.verificationStatus = "error"; pin.errorMessage = e.message;
-    }
+
+  if (!queue.length) {
+    saveHistory(state.session);
+    return;
   }
-  for (let i = 0; i < croppedQueue.length; i += 3) {
-    const chunk = croppedQueue.slice(i, i + 3);
-    try {
-      const resMap = await verifyBatchLive(chunk);
-      for (const it of chunk) {
-        const val = resMap.get(it.pin.pinId);
-        if (val) { it.pin.valuation = val; it.pin.verificationStatus = "verified"; }
-        else {
-          logEvent("warn", "stage2", "pin_omitted_from_batch", { pinId: it.pin.pinId });
-          it.pin.verificationStatus = "error"; it.pin.errorMessage = "Pin omitted from batch response.";
+
+  let nextIdx = 0;
+  const workerCount = Math.min(2, queue.length);
+  const runWorker = async (workerIdx) => {
+    if (workerIdx > 0) await sleep(220 * workerIdx);
+    while (nextIdx < queue.length) {
+      if (state.activeVerifyRunId !== runId) return;
+      const pin = queue[nextIdx++];
+      const t0 = Date.now();
+      try {
+        const src = state.fullRes.get(pin.photoId) || state.session?.photos.find(p => p.photoId === pin.photoId)?.previewDataUrl;
+        if (!src) throw new Error("Missing photo source for pin crop.");
+        const cropped = await cropPin(src, pin.box2d, 0.08, 768, 0.96);
+        if (state.activeVerifyRunId !== runId) {
+          if (pin.verificationStatus === "verifying") pin.verificationStatus = "idle";
+          return;
         }
+        pin.cropDataUrl = cropped.cropDataUrl;
+        const val = await verifyCropLive(cropped.cropBase64, { isDeep: false, fallbackChaser: chaserOf(pin) });
+        if (state.activeVerifyRunId !== runId) return;
+        pin.valuation = val;
+        pin.verificationStatus = "verified";
+        pin.errorMessage = "";
+        logEvent("info", "stage2", "pin_verified", {
+          pinId: pin.pinId,
+          nativeDims: `${cropped.nativeW}x${cropped.nativeH}`,
+          cropDims: `${cropped.w}x${cropped.h}`,
+          title: val.pinTitle,
+          median: val.estimatedMedianUsd,
+          conf: val.confidence,
+          chaser: val.chaserStatus,
+          hasRefImg: Boolean(val.referenceImageUrl),
+          ms: Date.now() - t0
+        });
+      } catch (e) {
+        if (state.activeVerifyRunId !== runId) return;
+        if (e?.isQuota || e?.status === 429) {
+          logEvent("warn", "stage2", "quota_circuit_open", { pinId: pin.pinId, msg: e?.message });
+          state.activeVerifyRunId++;
+          if (state.session) {
+            for (const ph of state.session.photos) {
+              for (const x of ph.pins) {
+                if (x.verificationStatus === "verifying") x.verificationStatus = "idle";
+              }
+            }
+          }
+          state.error = e?.message || "Rate or quota limit reached. Wait a moment and tap Verify Unpriced.";
+          saveHistory(state.session);
+          render();
+          return;
+        }
+        logEvent("error", "stage2", "pin_failed", { pinId: pin.pinId, msg: e?.message, ms: Date.now() - t0 });
+        pin.verificationStatus = "error";
+        pin.errorMessage = e?.message || "Pricing lookup failed.";
       }
-    } catch (e) {
-      logEvent("error", "stage2", "batch_chunk_failed", { pinIds: chunk.map(x => x.pin.pinId), msg: e?.message });
-      for (const it of chunk) { it.pin.verificationStatus = "error"; it.pin.errorMessage = e.message; }
+      saveHistory(state.session);
+      render();
+      if (nextIdx < queue.length && state.activeVerifyRunId === runId) {
+        await sleep(180);
+      }
     }
-    saveHistory(state.session); render();
-  }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, (_, idx) => runWorker(idx)));
 }
 
 async function requeryPin(pin) {
@@ -928,15 +1279,24 @@ async function requeryPin(pin) {
     logEvent("warn", "requery", "missing_source_image", { pinId: pin.pinId });
     return;
   }
-  logEvent("info", "requery", "start", { pinId: pin.pinId, widerCrop: state.widerCrop, hasHint: Boolean(state.userHint.trim()) });
+  const rejectedTitle = pin.valuation?.pinTitle || pin.visualLabel || "";
+  if (pin.valuation?.compositeKey) {
+    invalidateCache(pin.valuation.compositeKey);
+  }
+  logEvent("info", "requery", "start", { pinId: pin.pinId, widerCrop: state.widerCrop, hasHint: Boolean(state.userHint.trim()), rejectedTitle, days: state.settings.ebayLookbackDays });
   pin.verificationStatus = "requerying"; pin.errorMessage = ""; render();
   try {
-    const { cropDataUrl, cropBase64 } = await cropPin(src, pin.box2d, state.widerCrop ? 0.30 : 0.18, 512);
-    pin.cropDataUrl = cropDataUrl;
-    const hint = state.userHint.trim() || pin.valuation?.pinTitle || pin.visualLabel;
-    pin.valuation = await verifyCropLive(cropBase64, hint, true);
+    const cropped = await cropPin(src, pin.box2d, state.widerCrop ? 0.24 : 0.12, 1024, 0.96);
+    pin.cropDataUrl = cropped.cropDataUrl;
+    logEvent("info", "image", "requery_crop_ready", { pinId: pin.pinId, nativeDims: `${cropped.nativeW}x${cropped.nativeH}`, dims: `${cropped.w}x${cropped.h}`, b64Len: cropped.cropBase64.length });
+    pin.valuation = await verifyCropLive(cropped.cropBase64, {
+      userHint: state.userHint.trim(),
+      rejectedTitle,
+      isDeep: true,
+      fallbackChaser: "none"
+    });
     pin.verificationStatus = "verified";
-    logEvent("info", "requery", "done", { pinId: pin.pinId, median: pin.valuation?.estimatedMedianUsd, mode: pin.valuation?.pricingMode });
+    logEvent("info", "requery", "done", { pinId: pin.pinId, title: pin.valuation?.pinTitle, median: pin.valuation?.estimatedMedianUsd, chaser: pin.valuation?.chaserStatus, hasRefImg: Boolean(pin.valuation?.referenceImageUrl), mode: pin.valuation?.pricingMode });
     saveHistory(state.session);
   } catch (e) {
     logEvent("error", "requery", "failed", { pinId: pin.pinId, msg: e?.message });
@@ -963,17 +1323,30 @@ function render() {
     const cacheCount = Object.keys(loadCacheMap()).length;
     const errCount = diagLogs.filter(l => l.level === "error").length;
     const warnCount = diagLogs.filter(l => l.level === "warn").length;
+    const days = clampLookback(state.settings.ebayLookbackDays);
     html += `<div style="max-width:680px;margin:0 auto;display:grid;gap:18px">
       <div class="card" style="display:grid;gap:18px">
-        <div><h2 style="margin:0 0 6px;font-size:20px">Trade Value Tiers & 30-Day Cache</h2><p style="margin:0;font-size:13px;color:var(--sub)">Thresholds re-tier active overlays instantly with zero tokens.</p></div>
-        <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Good Find Minimum</span><span class="mono">$${state.settings.goodMinUsd}+</span></div>
+        <div><h2 style="margin:0 0 6px;font-size:20px">Trade Value Tiers &amp; eBay Lookback</h2><p style="margin:0;font-size:13px;color:var(--sub)">Thresholds re-tier active overlays instantly. Chasers &amp; Super Chasers are always highlighted even below thresholds.</p></div>
+        <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Good Find Minimum</span><span class="mono" id="goodValLbl">$${state.settings.goodMinUsd}+</span></div>
         <input id="goodSlider" type="range" min="5" max="60" value="${state.settings.goodMinUsd}" style="width:100%" /></div>
-        <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Grail Minimum</span><span class="mono">$${state.settings.grailMinUsd}+</span></div>
+        <div><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600"><span>Grail Minimum</span><span class="mono" id="grailValLbl">$${state.settings.grailMinUsd}+</span></div>
         <input id="grailSlider" type="range" min="15" max="150" step="5" value="${state.settings.grailMinUsd}" style="width:100%" /></div>
-        <label style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><input id="auto30" type="checkbox" ${state.settings.autoRefreshOver30Days?"checked":""}/> Auto-refresh cached prices older than 30 days</label>
-        <label style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><input id="showCommon" type="checkbox" ${state.settings.showCommonMarkers?"checked":""}/> Show dots on common pins (tap to verify live)</label>
-        <label style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><input id="showScrap" type="checkbox" ${state.settings.showScrapperBadges?"checked":""}/> Show scrapper check warnings</label>
-        <div style="border-top:1px solid var(--border);padding-top:12px;font-size:12px;color:var(--sub)">Local anti-overfit cache: <strong class="mono">${cacheCount}</strong> exact-key pins stored</div>
+        <div style="border-top:1px solid var(--border);padding-top:14px;display:grid;gap:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600"><span>eBay Sold Lookback Window</span><span class="mono" id="lookbackLbl" style="color:var(--primary)">Last ${days} days</span></div>
+          <p style="margin:0;font-size:12px;color:var(--sub)">Uses completed eBay sales within this window only (Mercari is excluded).</p>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+            ${[30,60,90,180].map(d => `<button type="button" class="preset-btn ${days===d?"active":""}" data-lookback="${d}">${d}d</button>`).join("")}
+            <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
+              <input id="lookbackInput" type="number" min="7" max="365" value="${days}" class="input mono" style="width:76px;padding:6px 8px;font-weight:700" />
+              <span style="font-size:12px;color:var(--sub)">days</span>
+            </div>
+          </div>
+        </div>
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px"><span>Verify all pins on board (High Recall)</span><input id="verifyAllChk" type="checkbox" ${state.settings.verifyAllPins?"checked":""}/></label>
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px"><span>Auto-refresh cached prices older than 30 days</span><input id="auto30" type="checkbox" ${state.settings.autoRefreshOver30Days?"checked":""}/></label>
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px"><span>Show dots on common pins (tap to verify live)</span><input id="showCommon" type="checkbox" ${state.settings.showCommonMarkers?"checked":""}/></label>
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px"><span>Show scrapper check warnings</span><input id="showScrap" type="checkbox" ${state.settings.showScrapperBadges?"checked":""}/></label>
+        <div style="border-top:1px solid var(--border);padding-top:12px;font-size:12px;color:var(--sub)">Local anti-overfit eBay cache: <strong class="mono">${cacheCount}</strong> exact-key pins stored</div>
       </div>
 
       <div class="card" style="display:grid;gap:14px">
@@ -1003,53 +1376,73 @@ function render() {
       ? `<div class="card" style="max-width:560px;margin:0 auto;text-align:center;padding:36px"><h3>No scan history yet</h3><p style="font-size:13px;color:var(--sub)">Scans stay private in this browser.</p></div>`
       : `<div style="display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">${state.history.map(s => {
           const pins = s.photos.flatMap(p => p.pins);
-          const g = pins.filter(p => tierOf(p) === "grail").length, ok = pins.filter(p => tierOf(p) === "good").length;
-          return `<div class="card" style="padding:14px"><img src="${s.photos[0]?.previewDataUrl||""}" style="width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px;background:#14161B"/><div style="margin-top:10px;font-weight:700">${esc(s.title)}</div><div style="font-size:12px;color:var(--sub);margin:4px 0 10px">${pins.length} pins · ${g} Grail · ${ok} Good</div><div style="display:flex;gap:8px"><button class="btn-secondary open-hist" data-id="${s.id}" style="flex:1;justify-content:center;min-height:38px">Open</button><button class="btn-secondary del-hist" data-id="${s.id}" style="min-height:38px">Delete</button></div></div>`;
+          const g = pins.filter(p => tierOf(p) === "grail").length, ok = pins.filter(p => tierOf(p) === "good").length, ch = pins.filter(p => chaserOf(p) !== "none").length;
+          return `<div class="card" style="padding:14px"><img src="${s.photos[0]?.previewDataUrl||""}" style="width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px;background:#14161B"/><div style="margin-top:10px;font-weight:700">${esc(s.title)}</div><div style="font-size:12px;color:var(--sub);margin:4px 0 10px">${pins.length} pins · ${g} Grail · ${ok} Good${ch?` · ${ch} Chaser`:""}</div><div style="display:flex;gap:8px"><button class="btn-secondary open-hist" data-id="${s.id}" style="flex:1;justify-content:center;min-height:38px">Open</button><button class="btn-secondary del-hist" data-id="${s.id}" style="min-height:38px">Delete</button></div></div>`;
         }).join("")}</div>`;
   } else if (!state.session) {
     html += `<div class="card hero">
       <div style="font-size:12px;font-weight:700;color:var(--primary)">Disneyland Pin Trading Viewfinder</div>
       <h1>Spot the real grails on any pin board in seconds.</h1>
-      <p>Snap a cast member board or lanyard. PinScout zooms into dense pins, verifies live eBay sold comps using your Gemini session, and flags scrapper risks before you trade.</p>
+      <p>Snap a cast member board or lanyard. PinScout zooms into dense pins, verifies eBay sold comps (last ${state.settings.ebayLookbackDays}d, no Mercari), auto-flags Chasers &amp; Super Chasers, and alerts on scrapper risks before you trade.</p>
       <div class="hero-actions">
         <button class="btn-primary" id="takePhotoBtn" type="button">Take Photo</button>
         <button class="btn-secondary" id="uploadPhotoBtn" type="button">Upload Photos (1–6)</button>
       </div>
-      <div class="meta-line"><span>Good Find: $${state.settings.goodMinUsd}+</span><span>·</span><span>Grail: $${state.settings.grailMinUsd}+</span><span>·</span><span>Zero API keys · Anti-overfit 30d cache</span></div>
+      <div class="meta-line"><span>Good Find: $${state.settings.goodMinUsd}+</span><span>·</span><span>Grail: $${state.settings.grailMinUsd}+</span><span>·</span><span>eBay sold (${state.settings.ebayLookbackDays}d)</span><span>·</span><span>Auto-flags Chasers</span></div>
     </div>`;
   } else {
     const active = state.session.photos.find(p => p.photoId === state.activePhotoId) || state.session.photos[0];
     const allPins = state.session.photos.flatMap(p => p.pins);
     const stalePins = allPins.filter(p => p.valuation?.fromCache && p.valuation.isStaleOver30Days);
-    const finds = allPins.filter(p => tierOf(p) === "grail" || tierOf(p) === "good").sort((a,b) => (b.valuation?.estimatedMedianUsd||0)-(a.valuation?.estimatedMedianUsd||0));
+    const failedPins = allPins.filter(p => p.verificationStatus === "error");
+    const busyCount = allPins.filter(p => p.verificationStatus === "verifying" || p.verificationStatus === "requerying").length;
+    const pricedCount = allPins.filter(p => p.verificationStatus === "verified" || p.verificationStatus === "cached").length;
+    const unpricedPins = allPins.filter(p => p.verificationStatus === "idle" && !p.valuation);
+    const chaserCount = allPins.filter(p => chaserOf(p) !== "none").length;
+    const finds = allPins.filter(p => isTarget(p)).sort((a,b) => {
+      const dp = (b.valuation?.estimatedMedianUsd ?? -1) - (a.valuation?.estimatedMedianUsd ?? -1);
+      if (Math.abs(dp) > 0.01) return dp;
+      const cr = x => chaserOf(x) === "super_chaser" ? 2 : chaserOf(x) === "chaser" ? 1 : 0;
+      return cr(b) - cr(a);
+    });
     const sel = getSelectedPin();
     const inv = 1 / Math.min(2.6, Math.max(1, state.zoom));
-    const ar = active.naturalWidth && active.naturalHeight ? active.naturalWidth / active.naturalHeight : 4/3;
+    if (state.zoom <= 1) { state.tx = 0; state.ty = 0; }
 
     html += `<div class="card status-bar">
-      <div><strong>${esc(state.session.title)}</strong> <span style="font-size:12px;color:var(--sub);margin-left:8px">${active.triageStatus==="scanning"?"Locating pins...":`${allPins.length} pins · ${finds.length} finds`}</span></div>
+      <div><strong>${esc(state.session.title)}</strong> <span style="font-size:12px;color:var(--sub);margin-left:8px">${active.triageStatus==="scanning"?"Detecting board &amp; pins...":busyCount>0?`Pricing ${pricedCount} / ${pricedCount + busyCount} (eBay ${state.settings.ebayLookbackDays}d)...`:`${pricedCount}/${allPins.length} priced · ${finds.length} targets${chaserCount?` · ${chaserCount} chaser`:""}`}</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${busyCount>0?`<button class="btn-secondary" id="stopVerifyBtn" style="min-height:38px">Stop</button>`:""}
+        ${active.triageStatus!=="scanning" && busyCount===0 && unpricedPins.length>0?`<button class="btn-primary" id="verifyUnpricedBtn" style="min-height:38px">Verify ${unpricedPins.length} Unpriced</button>`:""}
         ${active.triageStatus==="error"?`<button class="btn-primary" id="retryPhotoBtn" style="background:#DC2626">Retry Scan</button>`:""}
+        ${failedPins.length?`<button class="btn-primary" id="retryFailedBtn" style="background:#DC2626">Retry ${failedPins.length} Failed</button>`:""}
         ${stalePins.length?`<button class="btn-primary" id="refreshStaleAll" style="background:var(--stale)">Refresh ${stalePins.length} Stale (&gt;30d)</button>`:""}
         ${state.session.photos.length<6?`<button class="btn-secondary" id="addAngleBtn" style="min-height:38px">+ Add Photo</button>`:""}
       </div>
     </div>`;
 
     html += `<div class="workspace"><div><div class="stage-wrap">
-      <div class="viewport" id="viewport" style="aspect-ratio:${ar}">
+      <div class="viewport" id="viewport">
         <div class="transform-layer" id="tlayer" style="transform:translate3d(${state.tx}px,${state.ty}px,0) scale(${state.zoom})">
           <img src="${active.previewDataUrl}" alt="${esc(active.name)}" />
           ${state.showOverlays ? active.pins.map(pin => {
-            const tier = tierOf(pin), busy = pin.verificationStatus==="verifying"||pin.verificationStatus==="requerying", isSel = pin.pinId===state.selectedPinId;
-            if (tier==="common" && !busy && !isSel && !state.settings.showCommonMarkers) return "";
+            const tier = tierOf(pin), cs = chaserOf(pin), busy = pin.verificationStatus==="verifying"||pin.verificationStatus==="requerying", isSel = pin.pinId===state.selectedPinId;
+            if (tier==="common" && cs==="none" && !busy && !isSel && !state.settings.showCommonMarkers) return "";
             const [y1,x1,y2,x2] = pin.box2d;
             const st = `top:${y1/10}%;left:${x1/10}%;height:${Math.max(1.5,(y2-y1)/10)}%;width:${Math.max(1.5,(x2-x1)/10)}%`;
-            if (tier!=="grail" && tier!=="good" && !busy && !isSel) {
+            if (tier!=="grail" && tier!=="good" && cs==="none" && !busy && !isSel) {
               return `<button class="pin-box dot" data-pin="${pin.pinId}" style="${st}"><span class="pin-dot-inner" style="transform:scale(${inv})"></span></button>`;
             }
             const below = y1/10 < 9 ? "below" : "";
-            const label = busy ? "Checking" : pin.valuation ? `$${Math.round(pin.valuation.estimatedMedianUsd)}${pin.valuation.isStaleOver30Days?" · 30d+":""}${state.settings.showScrapperBadges && pin.valuation.scrapperRisk!=="low"?" · !":""}` : esc(pin.visualLabel);
-            return `<button class="pin-box ${tier} ${busy?"verifying":""} ${isSel?"selected":""}" data-pin="${pin.pinId}" style="${st}"><span class="pin-badge ${tier} ${below} mono" style="transform:translateX(-50%) scale(${inv})">${label}</span></button>`;
+            const cls = cs === "super_chaser" ? "super_chaser" : tier === "grail" ? "grail" : cs === "chaser" ? "chaser" : tier;
+            const csPrefix = cs === "super_chaser" ? "SC " : cs === "chaser" ? "CHASER " : "";
+            const lowQ = pin.valuation?.confidence === "low" ? "?" : "";
+            const label = busy
+              ? (csPrefix ? `${csPrefix}· ...` : "Checking")
+              : pin.valuation
+                ? `${csPrefix}$${Math.round(pin.valuation.estimatedMedianUsd)}${lowQ}${pin.valuation.isStaleOver30Days?" · 30d+":""}${state.settings.showScrapperBadges && pin.valuation.scrapperRisk!=="low"?" · !":""}`
+                : cs === "super_chaser" ? "SUPER CHASER" : cs === "chaser" ? "CHASER" : esc(pin.visualLabel);
+            return `<button class="pin-box ${cls} ${busy?"verifying":""} ${isSel?"selected":""}" data-pin="${pin.pinId}" style="${st}"><span class="pin-badge ${cls} ${below} mono" style="transform:translateX(-50%) scale(${inv})">${label}</span></button>`;
           }).join("") : ""}
         </div>
       </div>
@@ -1065,32 +1458,75 @@ function render() {
     </div>`;
 
     if (state.session.photos.length > 1) {
-      html += `<div class="filmstrip">${state.session.photos.map((p,i) => `<button class="thumb-btn ${p.photoId===active.photoId?"active":""}" data-photo="${p.photoId}"><img src="${p.previewDataUrl}"/><div><div style="font-size:12px;font-weight:700">Photo ${i+1}</div><div style="font-size:11px;color:var(--sub)">${p.pins.length} pins</div></div></button>`).join("")}</div>`;
+      html += `<div class="filmstrip">${state.session.photos.map((p,i) => `<button class="thumb-btn ${p.photoId===active.photoId?"active":""}" data-photo="${p.photoId}"><img src="${p.previewDataUrl}"/><div><div style="font-size:12px;font-weight:700">Photo ${i+1}</div><div style="font-size:11px;color:var(--sub)">${p.pins.length} pins · ${p.pins.filter(isTarget).length} targets</div></div></button>`).join("")}</div>`;
     }
 
-    html += `<div class="card" style="margin-top:14px;padding:14px"><div style="display:flex;justify-content:space-between;align-items:center"><strong style="font-size:14px">Top Trade Targets (${finds.length})</strong><span style="font-size:12px;color:var(--sub)">Tap any pin to zoom or re-query</span></div>
-      ${finds.length ? `<div class="finds-strip">${finds.map(p => `<button class="find-card ${p.pinId===state.selectedPinId?"active":""}" data-focus="${p.pinId}">${p.cropDataUrl?`<img src="${p.cropDataUrl}"/>`:""}<div style="min-width:0"><div class="mono" style="font-weight:700;font-size:14px">$${Math.round(p.valuation.estimatedMedianUsd)}</div><div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.valuation.pinTitle)}</div></div></button>`).join("")}</div>` : `<p style="margin:8px 0 0;font-size:12px;color:var(--sub)">No $${state.settings.goodMinUsd}+ finds yet. Tap any dot on the photo to run a live price check.</p>`}
+    html += `<div class="card" style="margin-top:14px;padding:14px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong style="font-size:14px">Top Trade Targets (${finds.length})</strong><span style="font-size:12px;color:var(--sub)">Tap any pin to zoom or re-query</span></div>
+      ${finds.length ? `<div class="finds-strip">${finds.map(p => {
+        const cs = chaserOf(p);
+        const lowConf = p.valuation?.confidence === "low";
+        const priceTxt = p.valuation ? `$${Math.round(p.valuation.estimatedMedianUsd)}${lowConf?"?":""}` : "Pricing...";
+        const titleTxt = p.valuation?.pinTitle || p.visualLabel;
+        const tag = cs === "super_chaser" ? `<span class="chaser-tag super_chaser">Super Chaser</span>` : cs === "chaser" ? `<span class="chaser-tag chaser">Chaser</span>` : "";
+        const verifyTag = lowConf ? `<span style="padding:1px 5px;border-radius:5px;font-size:10px;font-weight:700;background:#FEF3C7;color:#92400E">Verify</span>` : "";
+        return `<button class="find-card ${cs!=="none"?cs:""} ${p.pinId===state.selectedPinId?"active":""}" data-focus="${p.pinId}">${p.cropDataUrl?`<img src="${p.cropDataUrl}"/>`:""}<div style="min-width:0;flex:1"><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="mono" style="font-weight:700;font-size:14px">${priceTxt}</span>${verifyTag}${tag}</div><div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px">${esc(titleTxt)}</div></div></button>`;
+      }).join("")}</div>` : `<p style="margin:8px 0 0;font-size:12px;color:var(--sub)">No $${state.settings.goodMinUsd}+ finds or chasers yet. Tap any dot on the photo to check eBay sold comps (${state.settings.ebayLookbackDays}d).</p>`}
     </div></div>`;
 
     if (sel) {
-      const v = sel.valuation, busy = sel.verificationStatus==="verifying"||sel.verificationStatus==="requerying";
+      const v = sel.valuation, cs = chaserOf(sel), busy = sel.verificationStatus==="verifying"||sel.verificationStatus==="requerying";
+      const lbDays = v?.ebayLookbackDays ?? state.settings.ebayLookbackDays;
+      const csName = cs === "super_chaser" ? "Super Chaser" : cs === "chaser" ? "Chaser" : "";
+      const headColor = cs === "super_chaser" ? "var(--super)" : cs === "chaser" ? "var(--chaser)" : "var(--primary)";
+      const matchQuery = `${v?.pinTitle || sel.visualLabel} disney pin`.trim();
+      const ebayPhotosUrl = v?.ebaySearchUrl || buildEbaySoldUrl(v?.pinTitle || sel.visualLabel, v?.seriesOrEdition || "");
+      const googlePhotosUrl = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(matchQuery)}`;
+      const refImgUrl = v?.referenceImageUrl || "";
+      const refPageUrl = v?.referenceImageSourceUrl || ebayPhotosUrl;
+      const refSrcLbl = v?.referenceImageSourceTitle || "eBay Sold Search";
+
       html += `<div class="inspector-sheet" id="sheetBackdrop"><div class="inspector-panel">
         <div class="grab"></div>
         <div style="display:flex;justify-content:space-between;align-items:start;gap:12px">
-          ${sel.cropDataUrl ? `<img src="${sel.cropDataUrl}" style="width:68px;height:68px;border-radius:12px;background:#14161B;object-fit:contain;border:1px solid var(--border);flex-shrink:0"/>` : ""}
-          <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:700;color:var(--primary)">${tierOf(sel).toUpperCase()}</div><h3 style="margin:4px 0">${esc(v?.pinTitle || sel.visualLabel)}</h3><div style="font-size:12px;color:var(--sub)">${esc(v?.seriesOrEdition || sel.identitySlots?.seriesOrMaker || "")} ${v ? `· ${esc(v.confidence)} confidence · ${v.fromCache?`Cached ${v.ageDays}d ago`:v.pricingMode==="vision_estimate"?"Vision Estimate":"Live Search"}`:""}</div></div>
+          ${!v && sel.cropDataUrl ? `<img src="${sel.cropDataUrl}" style="width:68px;height:68px;border-radius:12px;background:#14161B;object-fit:contain;border:1px solid var(--border);flex-shrink:0"/>` : ""}
+          <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:700;color:${headColor}">${csName?`${csName.toUpperCase()} · `:""}${tierOf(sel).toUpperCase()}</div><h3 style="margin:4px 0">${esc(v?.pinTitle || sel.visualLabel)}</h3><div style="font-size:12px;color:var(--sub)">${esc(v?.seriesOrEdition || sel.identitySlots?.seriesOrMaker || "")} ${v ? `· ${esc(v.confidence)} confidence · ${v.fromCache?`Cached ${v.ageDays}d ago (${lbDays}d eBay)`:v.pricingMode==="vision_estimate"?"Vision Estimate":`eBay sold (${lbDays}d)`}`:""}</div></div>
           <button class="btn-secondary" id="closeInsp" style="min-height:36px;padding:4px 10px">Close</button>
         </div>
-        ${busy ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted);font-size:13px;font-weight:600">Checking high-res crop against live sold prices...</div>`
+        ${v && !busy ? `<div class="compare-wrap">
+          <div class="compare-head">
+            <strong>Visual Match Comparison</strong>
+            <div style="display:flex;gap:10px;font-size:11px;font-weight:600">
+              <a href="${esc(ebayPhotosUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);text-decoration:none">eBay Sold Photos ↗</a>
+              <a href="${esc(googlePhotosUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--sub);text-decoration:none">Google Images ↗</a>
+            </div>
+          </div>
+          <div class="compare-grid">
+            <div class="compare-tile">
+              <div class="compare-stage">${sel.cropDataUrl ? `<img src="${sel.cropDataUrl}" alt="Your scanned pin"/>` : `<span style="color:#fff;font-size:11px">Your Photo</span>`}</div>
+              <div class="compare-cap"><span>Your Photo</span></div>
+            </div>
+            <div class="compare-tile">
+              <div class="compare-stage ref" id="refStage">
+                ${refImgUrl
+                  ? `<a href="${esc(refPageUrl)}" target="_blank" rel="noopener noreferrer" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center"><img id="refCompImg" src="${esc(refImgUrl)}" referrerpolicy="no-referrer" alt="Matched reference pin"/></a>`
+                  : `<div class="compare-fallback"><span>Compare against live eBay sold listings</span><a href="${esc(ebayPhotosUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="min-height:34px;padding:6px 10px;font-size:11px;text-decoration:none">View eBay Sold ↗</a></div>`}
+              </div>
+              <a href="${esc(refPageUrl)}" target="_blank" rel="noopener noreferrer" class="compare-cap link"><span>${esc(refImgUrl ? refSrcLbl : "eBay Sold Search")}</span><span>↗</span></a>
+            </div>
+          </div>
+          <div style="font-size:11px;color:var(--sub)">Look different from your pin? Tap <strong>Re-Query Visual &amp; Price</strong> below for a blind re-check.</div>
+        </div>` : ""}
+        ${csName ? `<div class="chaser-banner ${cs}"><strong>${csName} Identified</strong><div style="margin-top:2px;font-size:11px;opacity:0.9">${v && v.estimatedMedianUsd < state.settings.goodMinUsd ? `Flagged automatically even though eBay sold value is below your $${state.settings.goodMinUsd} threshold.` : "Highlighted automatically on the board overlay."}</div></div>` : ""}
+        ${busy ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted);font-size:13px;font-weight:600">${sel.verificationStatus==="requerying"?"Running blind visual re-identification & eBay sold lookup...":`Checking eBay sold sales (last ${state.settings.ebayLookbackDays}d)...`}</div>`
           : sel.verificationStatus==="error" ? `<div class="warn-box" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:8px"><span>${esc(sel.errorMessage)}</span><button type="button" class="btn-secondary" id="copyPinErrLog" style="min-height:32px;padding:4px 8px;font-size:11px">Copy Log</button></div>`
-          : v ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted)"><div style="display:flex;justify-content:space-between;align-items:baseline"><span class="mono" style="font-size:24px;font-weight:800">$${Math.round(v.estimatedMedianUsd)}</span><span class="mono" style="font-size:13px">Range $${Math.round(v.estimatedLowUsd)}–$${Math.round(v.estimatedHighUsd)}</span></div><p style="margin:8px 0 0;font-size:12px;color:var(--sub)">${esc(v.pricingSummary)}</p></div>`
-          : `<p style="margin-top:14px;font-size:12px;color:var(--sub)">Triaged as common. Tap Verify Price Live below to check sold comps.</p>`}
+          : v ? `<div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--muted)"><div style="display:flex;justify-content:space-between;align-items:baseline"><div><div style="font-size:11px;color:var(--sub)">eBay Sold Est. (${lbDays}d)</div><span class="mono" style="font-size:24px;font-weight:800">$${Math.round(v.estimatedMedianUsd)}</span></div><span class="mono" style="font-size:13px">Range $${Math.round(v.estimatedLowUsd)}–$${Math.round(v.estimatedHighUsd)}</span></div><p style="margin:8px 0 0;font-size:12px;color:var(--sub)">${esc(v.pricingSummary)}</p></div>`
+          : `<p style="margin-top:14px;font-size:12px;color:var(--sub)">Triaged as common. Tap Verify Price Live below to check eBay sold sales (last ${state.settings.ebayLookbackDays}d).</p>`}
         ${v?.fromCache && v.isStaleOver30Days && !busy ? `<div class="stale-box" style="margin-top:12px"><span>Cached ${v.ageDays} days ago (&gt;30d)</span><button class="btn-primary" id="refreshOneBtn" style="min-height:34px;background:var(--stale)">Refresh Price</button></div>` : ""}
         ${v && v.scrapperRisk !== "low" ? `<div class="warn-box" style="margin-top:12px"><strong>Check Back — ${esc(v.scrapperRisk)} scrapper risk</strong><ul style="margin:6px 0 0;padding-left:18px">${(v.scrapperCheckTips||[]).map(t=>`<li>${esc(t)}</li>`).join("")}</ul></div>` : ""}
         ${v?.sources?.length ? `<div class="sources" style="margin-top:12px;border:1px solid var(--border);border-radius:12px">${v.sources.map(s=>`<a href="${esc(s.uri)}" target="_blank" rel="noopener noreferrer"><span>${esc(s.title)}</span><span>↗</span></a>`).join("")}</div>` : ""}
         <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
           <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;margin-bottom:8px"><span>Doubt this match or value?</span><button type="button" id="toggleClue" style="background:none;border:none;color:var(--primary);font-weight:600">${state.showClue?"Hide clue":"+ Add clue"}</button></div>
-          ${state.showClue ? `<input class="input" id="clueInput" value="${esc(state.userHint)}" placeholder="e.g. LE 300, Loungefly, 2019" style="margin-bottom:8px"/><label style="display:flex;gap:8px;font-size:12px;color:var(--sub);margin-bottom:8px"><input type="checkbox" id="widerChk" ${state.widerCrop?"checked":""}/> Use wider crop padding</label>` : ""}
+          ${state.showClue ? `<input class="input" id="clueInput" value="${esc(state.userHint)}" placeholder="e.g. Snow White, Dwarfs in ears, Vinylmation" style="margin-bottom:8px"/><label style="display:flex;gap:8px;font-size:12px;color:var(--sub);margin-bottom:8px"><input type="checkbox" id="widerChk" ${state.widerCrop?"checked":""}/> Use wider crop padding</label>` : ""}
           <div style="display:flex;gap:8px"><button class="btn-primary" id="requeryBtn" ${busy?"disabled":""} style="flex:1;justify-content:center">${v?"Re-Query Visual & Price":"Verify Price Live"}</button><button class="btn-secondary" id="tradedBtn">${sel.traded?"Traded ✓":"Mark Traded"}</button></div>
           ${v?.fromCache && v.compositeKey ? `<button type="button" id="badCacheBtn" style="width:100%;margin-top:8px;background:none;border:none;font-size:11px;color:var(--sub)">Report wrong cached match &amp; re-query</button>` : ""}
         </div>
@@ -1120,11 +1556,43 @@ function bindEvents() {
   const tp = document.getElementById("takePhotoBtn"); if (tp) tp.onclick = () => document.getElementById("camInput").click();
   const up = document.getElementById("uploadPhotoBtn"); if (up) up.onclick = () => { const f = document.getElementById("fileInput"); f.dataset.append=""; f.click(); };
   const aa = document.getElementById("addAngleBtn"); if (aa) aa.onclick = () => { const f = document.getElementById("fileInput"); f.dataset.append="1"; f.click(); };
+  const sv = document.getElementById("stopVerifyBtn"); if (sv) sv.onclick = () => stopVerification();
+  const vu = document.getElementById("verifyUnpricedBtn"); if (vu) vu.onclick = () => { const idle = state.session?.photos.flatMap(p => p.pins).filter(p => p.verificationStatus === "idle" && !p.valuation) || []; if (idle.length) verifyPinsQueue(idle, false); };
   const rp = document.getElementById("retryPhotoBtn"); if (rp) rp.onclick = () => { const a = state.session?.photos.find(p => p.photoId === state.activePhotoId); if (a) scanSinglePhoto(a); };
-  const rsAll = document.getElementById("refreshStaleAll"); if (rsAll) rsAll.onclick = () => verifyPinsBatch(state.session.photos.flatMap(p => p.pins).filter(p => p.valuation?.fromCache && p.valuation.isStaleOver30Days), true);
+  const rf = document.getElementById("retryFailedBtn"); if (rf) rf.onclick = () => { const failed = state.session?.photos.flatMap(p => p.pins).filter(p => p.verificationStatus === "error") || []; if (failed.length) verifyPinsQueue(failed, false); };
+  const rsAll = document.getElementById("refreshStaleAll"); if (rsAll) rsAll.onclick = () => verifyPinsQueue(state.session.photos.flatMap(p => p.pins).filter(p => p.valuation?.fromCache && p.valuation.isStaleOver30Days), true);
 
-  const gs = document.getElementById("goodSlider"); if (gs) gs.oninput = e => { state.settings.goodMinUsd = Number(e.target.value); state.settings.grailMinUsd = Math.max(state.settings.grailMinUsd, state.settings.goodMinUsd+5); saveSettings(); render(); };
-  const gr = document.getElementById("grailSlider"); if (gr) gr.oninput = e => { state.settings.grailMinUsd = Math.max(Number(e.target.value), state.settings.goodMinUsd+5); saveSettings(); render(); };
+  const gs = document.getElementById("goodSlider");
+  const gr = document.getElementById("grailSlider");
+  if (gs) {
+    gs.oninput = e => {
+      state.settings.goodMinUsd = Number(e.target.value);
+      state.settings.grailMinUsd = Math.max(state.settings.grailMinUsd, state.settings.goodMinUsd + 5);
+      const gl = document.getElementById("goodValLbl"); if (gl) gl.textContent = `$${state.settings.goodMinUsd}+`;
+      const rl = document.getElementById("grailValLbl"); if (rl) rl.textContent = `$${state.settings.grailMinUsd}+`;
+      if (gr) gr.value = String(state.settings.grailMinUsd);
+      saveSettings();
+    };
+  }
+  if (gr) {
+    gr.oninput = e => {
+      state.settings.grailMinUsd = Math.max(Number(e.target.value), state.settings.goodMinUsd + 5);
+      const rl = document.getElementById("grailValLbl"); if (rl) rl.textContent = `$${state.settings.grailMinUsd}+`;
+      saveSettings();
+    };
+  }
+  document.querySelectorAll("[data-lookback]").forEach(b => b.onclick = () => {
+    state.settings.ebayLookbackDays = clampLookback(b.dataset.lookback);
+    saveSettings();
+    render();
+  });
+  const lbi = document.getElementById("lookbackInput");
+  if (lbi) lbi.onchange = e => {
+    state.settings.ebayLookbackDays = clampLookback(e.target.value);
+    saveSettings();
+    render();
+  };
+  const va = document.getElementById("verifyAllChk"); if (va) va.onchange = e => { state.settings.verifyAllPins = e.target.checked; saveSettings(); };
   const a30 = document.getElementById("auto30"); if (a30) a30.onchange = e => { state.settings.autoRefreshOver30Days = e.target.checked; saveSettings(); };
   const sc = document.getElementById("showCommon"); if (sc) sc.onchange = e => { state.settings.showCommonMarkers = e.target.checked; saveSettings(); };
   const ss = document.getElementById("showScrap"); if (ss) ss.onchange = e => { state.settings.showScrapperBadges = e.target.checked; saveSettings(); };
@@ -1137,24 +1605,53 @@ function bindEvents() {
     const pin = getSelectedPin();
     if (pin && !pin.cropDataUrl) {
       const src = state.fullRes.get(pin.photoId) || state.session.photos.find(p => p.photoId === pin.photoId)?.previewDataUrl;
-      if (src) { try { pin.cropDataUrl = (await cropPin(src, pin.box2d, 0.16, 384)).cropDataUrl; } catch {} }
+      if (src) { try { pin.cropDataUrl = (await cropPin(src, pin.box2d, 0.08, 768, 0.96)).cropDataUrl; } catch {} }
     }
     render();
   });
+  function clampPan(nx, ny, z) {
+    if (z <= 1) return { tx: 0, ty: 0 };
+    const tl = document.getElementById("tlayer");
+    const r = tl ? { width: tl.offsetWidth, height: tl.offsetHeight } : { width: 320, height: 320 };
+    const mx = (r.width * (z - 1)) / 2;
+    const my = (r.height * (z - 1)) / 2;
+    return { tx: Math.max(-mx, Math.min(mx, nx)), ty: Math.max(-my, Math.min(my, ny)) };
+  }
+
   document.querySelectorAll("[data-focus]").forEach(b => b.onclick = () => {
     const pin = state.session.photos.flatMap(p=>p.pins).find(x=>x.pinId===b.dataset.focus);
     if (!pin) return;
+    const switchedPhoto = state.activePhotoId !== pin.photoId;
     state.activePhotoId = pin.photoId; state.selectedPinId = pin.pinId; state.zoom = 2.4;
-    const vp = document.getElementById("viewport");
-    if (vp) { const r = vp.getBoundingClientRect(), [y1,x1,y2,x2] = pin.box2d; state.tx = (0.5-(x1+x2)/2000)*r.width*2.4; state.ty = (0.5-(y1+y2)/2000)*r.height*2.4; }
-    render();
+    if (!pin.cropDataUrl) {
+      const src = state.fullRes.get(pin.photoId) || state.session.photos.find(p => p.photoId === pin.photoId)?.previewDataUrl;
+      if (src) { cropPin(src, pin.box2d, 0.08, 768, 0.96).then(c => { pin.cropDataUrl = c.cropDataUrl; render(); }).catch(() => {}); }
+    }
+    const applyFocus = () => {
+      const tl = document.getElementById("tlayer");
+      if (!tl || !tl.offsetWidth || !tl.offsetHeight) return;
+      const [y1,x1,y2,x2] = pin.box2d;
+      const clamped = clampPan((0.5-(x1+x2)/2000)*tl.offsetWidth*2.4, (0.5-(y1+y2)/2000)*tl.offsetHeight*2.4, 2.4);
+      state.tx = clamped.tx; state.ty = clamped.ty;
+      tl.style.transform = `translate3d(${state.tx}px,${state.ty}px,0) scale(${state.zoom})`;
+    };
+    if (switchedPhoto) {
+      state.tx = 0; state.ty = 0;
+      render();
+      const img = document.querySelector("#tlayer img");
+      if (img && !img.complete) img.addEventListener("load", applyFocus, { once: true });
+      else requestAnimationFrame(applyFocus);
+    } else {
+      applyFocus();
+      render();
+    }
   });
 
   const vp = document.getElementById("viewport");
   if (vp) {
     const ptrs = new Map();
     let drag = null, pinchDist = null, pinchZoom = 1, moved = 0;
-    vp.onwheel = e => { e.preventDefault(); state.zoom = Math.max(1, Math.min(4, state.zoom * (1 - e.deltaY * 0.002))); if (state.zoom === 1) { state.tx = 0; state.ty = 0; } render(); };
+    vp.onwheel = e => { e.preventDefault(); state.zoom = Math.max(1, Math.min(4, state.zoom * (1 - e.deltaY * 0.002))); const c = clampPan(state.tx, state.ty, state.zoom); state.tx = c.tx; state.ty = c.ty; render(); };
     vp.onpointerdown = e => {
       ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0;
       if (ptrs.size === 2) {
@@ -1167,34 +1664,57 @@ function bindEvents() {
     };
     vp.onpointermove = e => {
       if (!ptrs.has(e.pointerId)) return;
+      const prev = ptrs.get(e.pointerId);
+      moved += Math.hypot(e.clientX - prev.x, e.clientY - prev.y);
       ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (ptrs.size === 2 && pinchDist) {
         const a = Array.from(ptrs.values());
         const d = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y);
         state.zoom = Math.max(1, Math.min(4, pinchZoom * (d / pinchDist)));
-        if (state.zoom === 1) { state.tx = 0; state.ty = 0; }
+        const c = clampPan(state.tx, state.ty, state.zoom); state.tx = c.tx; state.ty = c.ty;
         const tl = document.getElementById("tlayer"); if (tl) { tl.classList.add("dragging"); tl.style.transform = `translate3d(${state.tx}px,${state.ty}px,0) scale(${state.zoom})`; }
-      } else if (drag) {
-        moved += Math.abs(e.movementX)+Math.abs(e.movementY);
-        state.tx = drag.tx + (e.clientX - drag.x); state.ty = drag.ty + (e.clientY - drag.y);
+      } else if (drag && moved > 4) {
+        const c = clampPan(drag.tx + (e.clientX - drag.x), drag.ty + (e.clientY - drag.y), state.zoom);
+        state.tx = c.tx; state.ty = c.ty;
         const tl = document.getElementById("tlayer"); if (tl) { tl.classList.add("dragging"); tl.style.transform = `translate3d(${state.tx}px,${state.ty}px,0) scale(${state.zoom})`; }
       }
     };
-    const endPtr = e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinchDist = null; if (ptrs.size === 0) { if (drag || pinchZoom !== state.zoom || moved > 6) render(); drag = null; } };
+    const endPtr = e => {
+      const wasPinching = pinchDist !== null && Math.abs(pinchZoom - state.zoom) > 0.01;
+      ptrs.delete(e.pointerId);
+      if (ptrs.size < 2) pinchDist = null;
+      if (ptrs.size === 0) {
+        const shouldRender = wasPinching || (drag && moved > 6);
+        drag = null;
+        if (shouldRender) render();
+      }
+    };
     vp.onpointerup = endPtr; vp.onpointercancel = endPtr;
-    vp.ondblclick = () => { state.zoom = state.zoom > 1.2 ? 1 : 2.4; if (state.zoom === 1) { state.tx = 0; state.ty = 0; } render(); };
+    vp.ondblclick = e => { if (e.target.closest("[data-pin]")) return; state.zoom = state.zoom > 1.2 ? 1 : 2.4; const c = clampPan(state.tx, state.ty, state.zoom); state.tx = c.tx; state.ty = c.ty; render(); };
   }
-  const zi = document.getElementById("zIn"); if (zi) zi.onclick = () => { state.zoom = Math.min(4, state.zoom + 0.5); render(); };
-  const zo = document.getElementById("zOut"); if (zo) zo.onclick = () => { state.zoom = Math.max(1, state.zoom - 0.5); if (state.zoom===1){state.tx=0;state.ty=0;} render(); };
+  const zi = document.getElementById("zIn"); if (zi) zi.onclick = () => { state.zoom = Math.min(4, state.zoom + 0.5); const c = clampPan(state.tx, state.ty, state.zoom); state.tx = c.tx; state.ty = c.ty; render(); };
+  const zo = document.getElementById("zOut"); if (zo) zo.onclick = () => { state.zoom = Math.max(1, state.zoom - 0.5); const c = clampPan(state.tx, state.ty, state.zoom); state.tx = c.tx; state.ty = c.ty; render(); };
   const zf = document.getElementById("zFit"); if (zf) zf.onclick = () => { state.zoom = 1; state.tx = 0; state.ty = 0; render(); };
   const to = document.getElementById("toggleOv"); if (to) to.onclick = () => { state.showOverlays = !state.showOverlays; render(); };
 
+  const sb = document.getElementById("sheetBackdrop"); if (sb) sb.onclick = e => { if (e.target === sb) { state.selectedPinId = null; render(); } };
+  const rci = document.getElementById("refCompImg");
+  if (rci) {
+    rci.onerror = () => {
+      const stage = document.getElementById("refStage");
+      const sel = getSelectedPin();
+      const ebayUrl = sel?.valuation?.ebaySearchUrl || buildEbaySoldUrl(sel?.valuation?.pinTitle || sel?.visualLabel || "Disney Pin", sel?.valuation?.seriesOrEdition || "");
+      if (stage) {
+        stage.innerHTML = `<div class="compare-fallback"><span>Host blocked inline photo</span><a href="${esc(ebayUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="min-height:34px;padding:6px 10px;font-size:11px;text-decoration:none">View eBay Sold ↗</a></div>`;
+      }
+    };
+  }
   const ci = document.getElementById("closeInsp"); if (ci) ci.onclick = () => { state.selectedPinId = null; render(); };
   const tc = document.getElementById("toggleClue"); if (tc) tc.onclick = () => { state.showClue = !state.showClue; render(); };
   const cin = document.getElementById("clueInput"); if (cin) cin.oninput = e => { state.userHint = e.target.value; };
   const wc = document.getElementById("widerChk"); if (wc) wc.onchange = e => { state.widerCrop = e.target.checked; };
   const rq = document.getElementById("requeryBtn"); if (rq) rq.onclick = () => { const p = getSelectedPin(); if (p) requeryPin(p); };
-  const r1 = document.getElementById("refreshOneBtn"); if (r1) r1.onclick = () => { const p = getSelectedPin(); if (p) verifyPinsBatch([p], true); };
+  const r1 = document.getElementById("refreshOneBtn"); if (r1) r1.onclick = () => { const p = getSelectedPin(); if (p) verifyPinsQueue([p], true); };
   const tb = document.getElementById("tradedBtn"); if (tb) tb.onclick = () => { const p = getSelectedPin(); if (p) { p.traded = !p.traded; saveHistory(state.session); render(); } };
   const bc = document.getElementById("badCacheBtn"); if (bc) bc.onclick = () => { const p = getSelectedPin(); if (p?.valuation?.compositeKey) { invalidateCache(p.valuation.compositeKey); requeryPin(p); } };
 }

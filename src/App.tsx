@@ -11,10 +11,14 @@ import {
   RefreshCw,
   ScanLine,
   SlidersHorizontal,
+  Sparkles,
+  Square,
   Star,
 } from 'lucide-react';
 import {
   computePinTier,
+  getPinChaserStatus,
+  isPinTradeTarget,
   type DetectedPin,
   type ScannedPhoto,
   type ScanSession,
@@ -24,12 +28,14 @@ import {
 import { ZoomablePinCanvas } from './components/ZoomablePinCanvas.tsx';
 import { PinInspector } from './components/PinInspector.tsx';
 import {
+  cropBoardRegion,
   cropPinFromPhoto,
   preparePhotoFromFile,
   preparePhotoFromUrl,
   type PreparedPhoto,
 } from './utils/imageEngine.ts';
 import {
+  apiDetectBoardRegion,
   apiInvalidateCacheKey,
   apiRequeryPin,
   apiTriageBoard,
@@ -96,9 +102,13 @@ export default function App() {
 
   // Full-resolution & triage buffers kept in memory for instant zero-reupload Retry Scan
   const fullResMapRef = useRef<Map<string, string>>(new Map());
+  const boardDetectBufferMapRef = useRef<
+    Map<string, { base64: string; mimeType: string }>
+  >(new Map());
   const triageBufferMapRef = useRef<
     Map<string, { base64: string; mimeType: string }>
   >(new Map());
+  const verifyAbortRef = useRef<AbortController | null>(null);
   const sessionRef = useRef<ScanSession | null>(null);
   sessionRef.current = session;
 
@@ -110,6 +120,8 @@ export default function App() {
     saveUserSettings(next);
   };
 
+  const pendingPersistRef = useRef(false);
+
   const persistCurrentSession = useCallback((nextSession: ScanSession) => {
     const hasAnyDone = nextSession.photos.some((p) => p.triageStatus === 'done');
     if (!hasAnyDone) return;
@@ -117,20 +129,23 @@ export default function App() {
     setHistory(updatedHistory);
   }, []);
 
+  useEffect(() => {
+    if (!pendingPersistRef.current || !session) return;
+    pendingPersistRef.current = false;
+    persistCurrentSession(session);
+  }, [session, persistCurrentSession]);
+
   const updateSessionState = useCallback(
     (
       updater: (prev: ScanSession | null) => ScanSession | null,
       shouldPersist = false
     ) => {
-      setSession((prev) => {
-        const next = updater(prev);
-        if (next && shouldPersist) {
-          persistCurrentSession(next);
-        }
-        return next;
-      });
+      if (shouldPersist) {
+        pendingPersistRef.current = true;
+      }
+      setSession((prev) => updater(prev));
     },
-    [persistCurrentSession]
+    []
   );
 
   const selectedPin = useMemo(() => {
@@ -161,8 +176,9 @@ export default function App() {
     }
 
     cropPinFromPhoto(sourceUrl, selectedPin.box2d, {
-      paddingRatio: 0.16,
-      maxEdge: 384,
+      paddingRatio: 0.08,
+      maxEdge: 768,
+      quality: 0.96,
     })
       .then(({ cropDataUrl }) => {
         if (!cancelled) setSelectedCropUrl(cropDataUrl);
@@ -206,13 +222,17 @@ export default function App() {
         };
       });
 
+      const controller = new AbortController();
+      verifyAbortRef.current = controller;
+
       const payloadCandidates: VerifyCandidateInput[] = [];
       for (const item of candidates) {
+        if (controller.signal.aborted) break;
         try {
           const cropped = await cropPinFromPhoto(
             item.sourceDataUrl,
             item.pin.box2d,
-            { paddingRatio: 0.16, maxEdge: 384 }
+            { paddingRatio: 0.08, maxEdge: 768, quality: 0.96 }
           );
 
           updateSessionState((prev) => {
@@ -240,6 +260,8 @@ export default function App() {
             visualLabel: item.pin.visualLabel,
             identitySlots: item.pin.identitySlots,
             rarityCues: item.pin.rarityCues,
+            chaserStatus: getPinChaserStatus(item.pin),
+            scanPriority: item.pin.scanPriority,
             cropBase64: cropped.cropBase64,
             mimeType: cropped.mimeType,
             forceRefresh: item.forceRefresh,
@@ -266,13 +288,14 @@ export default function App() {
         }
       }
 
-      if (payloadCandidates.length === 0) return;
+      if (payloadCandidates.length === 0 || controller.signal.aborted) return;
 
       try {
         await apiVerifyStream(
           {
             candidates: payloadCandidates,
             autoRefreshOver30Days: settings.autoRefreshOver30Days,
+            ebayLookbackDays: settings.ebayLookbackDays,
           },
           {
             onPinResult: ({ pinId, photoId, valuation }) => {
@@ -326,21 +349,88 @@ export default function App() {
                 };
               }, true);
             },
+            onQuotaPaused: ({ error }) => {
+              updateSessionState((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  photos: prev.photos.map((photo) => ({
+                    ...photo,
+                    pins: photo.pins.map((p) =>
+                      p.verificationStatus === 'verifying'
+                        ? { ...p, verificationStatus: 'idle' }
+                        : p
+                    ),
+                  })),
+                };
+              }, true);
+              setGlobalError(error);
+            },
             onDone: () => {
               if (sessionRef.current) {
                 persistCurrentSession(sessionRef.current);
               }
             },
-          }
+          },
+          controller.signal
         );
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'Verification stream interrupted.';
-        setGlobalError(msg);
+        const isAbort =
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && err.name === 'AbortError') ||
+          controller.signal.aborted;
+        if (isAbort) {
+          updateSessionState((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              photos: prev.photos.map((photo) => ({
+                ...photo,
+                pins: photo.pins.map((p) =>
+                  p.verificationStatus === 'verifying'
+                    ? { ...p, verificationStatus: 'idle' }
+                    : p
+                ),
+              })),
+            };
+          });
+        } else {
+          const msg =
+            err instanceof Error ? err.message : 'Verification stream interrupted.';
+          setGlobalError(msg);
+        }
+      } finally {
+        if (verifyAbortRef.current === controller) {
+          verifyAbortRef.current = null;
+        }
       }
     },
-    [persistCurrentSession, settings.autoRefreshOver30Days, updateSessionState]
+    [
+      persistCurrentSession,
+      settings.autoRefreshOver30Days,
+      settings.ebayLookbackDays,
+      updateSessionState,
+    ]
   );
+
+  const handleStopVerification = useCallback(() => {
+    verifyAbortRef.current?.abort();
+    verifyAbortRef.current = null;
+    updateSessionState((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        photos: prev.photos.map((photo) => ({
+          ...photo,
+          pins: photo.pins.map((p) =>
+            p.verificationStatus === 'verifying'
+              ? { ...p, verificationStatus: 'idle' }
+              : p
+          ),
+        })),
+      };
+    });
+  }, [updateSessionState]);
 
   const scanPhotoById = useCallback(
     async (photoId: string, fallbackPreviewUrl: string) => {
@@ -365,10 +455,45 @@ export default function App() {
       });
 
       try {
+        // Step 1A: Detect board/lanyard region & auto-crop from native full-res photo to boost pin pixel density 2x-3x
+        let triageBase64 = triageBuf.base64;
+        let triageMimeType = triageBuf.mimeType;
+        let regionBox: [number, number, number, number] | undefined;
+
+        const detectBuf = boardDetectBufferMapRef.current.get(photoId);
+        if (detectBuf) {
+          try {
+            const regionRes = await apiDetectBoardRegion({
+              photoId,
+              imageBase64: detectBuf.base64,
+              mimeType: detectBuf.mimeType,
+            });
+            if (regionRes.regionBox) {
+              const [ry1, rx1, ry2, rx2] = regionRes.regionBox;
+              const areaFrac = ((ry2 - ry1) * (rx2 - rx1)) / 1_000_000;
+              if (areaFrac > 0.04 && areaFrac < 0.78) {
+                const croppedBoard = await cropBoardRegion(
+                  fullResUrl,
+                  regionRes.regionBox,
+                  0.04,
+                  2048,
+                  0.9
+                );
+                triageBase64 = croppedBoard.base64;
+                triageMimeType = croppedBoard.mimeType;
+                regionBox = croppedBoard.appliedBox;
+              }
+            }
+          } catch {
+            // Fall back cleanly to full-frame 2048px triage
+          }
+        }
+
         const triageRes = await apiTriageBoard({
           photoId,
-          imageBase64: triageBuf.base64,
-          mimeType: triageBuf.mimeType,
+          imageBase64: triageBase64,
+          mimeType: triageMimeType,
+          regionBox,
         });
 
         updateSessionState((prev) => {
@@ -389,12 +514,20 @@ export default function App() {
           };
         }, true);
 
-        const candidatesToVerify = triageRes.pins
-          .filter((p) => p.triagePriority === 'candidate')
-          .map((pin) => ({
-            pin,
-            sourceDataUrl: fullResUrl,
-          }));
+        const queuePins = settings.verifyAllPins
+          ? triageRes.pins
+          : triageRes.pins.filter(
+              (p, idx) =>
+                p.triagePriority === 'candidate' ||
+                p.scanPriority === 1 ||
+                getPinChaserStatus(p) !== 'none' ||
+                idx < 10
+            );
+
+        const candidatesToVerify = queuePins.map((pin) => ({
+          pin,
+          sourceDataUrl: fullResUrl,
+        }));
 
         await runStage2Verification(candidatesToVerify);
       } catch (err) {
@@ -418,7 +551,7 @@ export default function App() {
         setGlobalError(msg);
       }
     },
-    [runStage2Verification, updateSessionState]
+    [runStage2Verification, settings.verifyAllPins, updateSessionState]
   );
 
   const processPreparedPhotos = useCallback(
@@ -432,6 +565,10 @@ export default function App() {
       const newPhotos: ScannedPhoto[] = items.map(({ name, prepared }) => {
         const photoId = uid('photo');
         fullResMapRef.current.set(photoId, prepared.fullResDataUrl);
+        boardDetectBufferMapRef.current.set(photoId, {
+          base64: prepared.boardDetectBase64,
+          mimeType: prepared.triageMimeType,
+        });
         triageBufferMapRef.current.set(photoId, {
           base64: prepared.triageBase64,
           mimeType: prepared.triageMimeType,
@@ -470,6 +607,7 @@ export default function App() {
         setSession(nextSession);
         setActivePhotoId(newPhotos[0].photoId);
         setSelectedPinId(null);
+        setVisionNoticeDismissed(false);
       }
 
       await Promise.all(
@@ -548,8 +686,9 @@ export default function App() {
 
     try {
       const cropped = await cropPinFromPhoto(sourceUrl, pin.box2d, {
-        paddingRatio: options.widerCrop ? 0.3 : 0.18,
-        maxEdge: 512,
+        paddingRatio: options.widerCrop ? 0.24 : 0.12,
+        maxEdge: 1024,
+        quality: 0.96,
       });
 
       const res = await apiRequeryPin({
@@ -558,7 +697,9 @@ export default function App() {
         cropBase64: cropped.cropBase64,
         mimeType: cropped.mimeType,
         previousLabel: pin.valuation?.pinTitle || pin.visualLabel,
+        previousCompositeKey: pin.valuation?.compositeKey || undefined,
         userHint: options.userHint,
+        ebayLookbackDays: settings.ebayLookbackDays,
       });
 
       updateSessionState((prev) => {
@@ -668,6 +809,27 @@ export default function App() {
     }
   };
 
+  const handleVerifyUnpricedPins = async () => {
+    if (!session) return;
+    const unpricedList: Array<{
+      pin: DetectedPin;
+      sourceDataUrl: string;
+    }> = [];
+    for (const photo of session.photos) {
+      const sourceUrl =
+        fullResMapRef.current.get(photo.photoId) || photo.previewDataUrl;
+      for (const pin of photo.pins) {
+        if (pin.verificationStatus === 'idle' && !pin.valuation) {
+          unpricedList.push({ pin, sourceDataUrl: sourceUrl });
+        }
+      }
+    }
+    if (unpricedList.length > 0) {
+      setGlobalError(null);
+      await runStage2Verification(unpricedList);
+    }
+  };
+
   const handleReportWrongMatch = async (pin: DetectedPin) => {
     if (pin.valuation?.compositeKey) {
       try {
@@ -707,9 +869,12 @@ export default function App() {
         topFinds: [] as DetectedPin[],
         grailCount: 0,
         goodCount: 0,
+        chaserCount: 0,
         staleCount: 0,
         errorCount: 0,
         verifyingCount: 0,
+        verifiedCount: 0,
+        unpricedCount: 0,
         hasVisionEstimate: false,
         isScanning: false,
       };
@@ -719,16 +884,21 @@ export default function App() {
     const isScanning = session.photos.some((p) => p.triageStatus === 'scanning');
     let grailCount = 0;
     let goodCount = 0;
+    let chaserCount = 0;
     let staleCount = 0;
     let errorCount = 0;
     let verifyingCount = 0;
+    let verifiedCount = 0;
+    let unpricedCount = 0;
     let hasVisionEstimate = false;
 
     const valuedFinds: DetectedPin[] = [];
     for (const pin of allPins) {
       const tier = computePinTier(pin, settings);
+      const chaser = getPinChaserStatus(pin);
       if (tier === 'grail') grailCount++;
       if (tier === 'good') goodCount++;
+      if (chaser !== 'none') chaserCount++;
       if (pin.valuation?.fromCache && pin.valuation.isStaleOver30Days) {
         staleCount++;
       }
@@ -737,32 +907,47 @@ export default function App() {
       }
       if (pin.verificationStatus === 'error') {
         errorCount++;
-      }
-      if (
+      } else if (
         pin.verificationStatus === 'verifying' ||
         pin.verificationStatus === 'requerying'
       ) {
         verifyingCount++;
+      } else if (
+        pin.verificationStatus === 'verified' ||
+        pin.verificationStatus === 'cached'
+      ) {
+        verifiedCount++;
+      } else if (pin.verificationStatus === 'idle' && !pin.valuation) {
+        unpricedCount++;
       }
-      if (tier === 'grail' || tier === 'good') {
+      if (isPinTradeTarget(pin, settings)) {
         valuedFinds.push(pin);
       }
     }
 
-    valuedFinds.sort(
-      (a, b) =>
-        (b.valuation?.estimatedMedianUsd ?? 0) -
-        (a.valuation?.estimatedMedianUsd ?? 0)
-    );
+    const chaserRank = (p: DetectedPin) => {
+      const cs = getPinChaserStatus(p);
+      return cs === 'super_chaser' ? 2 : cs === 'chaser' ? 1 : 0;
+    };
+    valuedFinds.sort((a, b) => {
+      const diffPrice =
+        (b.valuation?.estimatedMedianUsd ?? -1) -
+        (a.valuation?.estimatedMedianUsd ?? -1);
+      if (Math.abs(diffPrice) > 0.01) return diffPrice;
+      return chaserRank(b) - chaserRank(a);
+    });
 
     return {
       allPins,
       topFinds: valuedFinds,
       grailCount,
       goodCount,
+      chaserCount,
       staleCount,
       errorCount,
       verifyingCount,
+      verifiedCount,
+      unpricedCount,
       hasVisionEstimate,
       isScanning,
     };
@@ -784,7 +969,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] pb-20 lg:pb-10">
+    <div className="min-h-screen w-full overflow-x-hidden bg-[var(--background)] text-[var(--foreground)] pb-20 lg:pb-10">
       {/* Hidden File & Camera Inputs */}
       <input
         ref={fileInputRef}
@@ -1016,7 +1201,9 @@ export default function App() {
                   <span aria-hidden="true">·</span>
                   <span>Grail: ${settings.grailMinUsd}+</span>
                   <span aria-hidden="true">·</span>
-                  <span>30-day shared market cache</span>
+                  <span>eBay sold ({settings.ebayLookbackDays}d)</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Auto-flags Chasers</span>
                 </div>
               </div>
 
@@ -1073,15 +1260,22 @@ export default function App() {
                   {sessionMetrics.isScanning ? (
                     <span className="flex items-center gap-1.5 font-medium text-[var(--primary)]">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Locating pins...
+                      Detecting board &amp; pins...
                     </span>
                   ) : sessionMetrics.verifyingCount > 0 ? (
                     <span className="flex items-center gap-1.5 font-medium text-[var(--primary)]">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Pricing {sessionMetrics.verifyingCount} candidates...
+                      Pricing{' '}
+                      <span className="font-mono-tabular">
+                        {sessionMetrics.verifiedCount} /{' '}
+                        {sessionMetrics.verifiedCount + sessionMetrics.verifyingCount}
+                      </span>
+                      ...
                     </span>
                   ) : (
-                    <span>{sessionMetrics.allPins.length} pins located</span>
+                    <span>
+                      {sessionMetrics.verifiedCount}/{sessionMetrics.allPins.length} pins priced
+                    </span>
                   )}
                   <span aria-hidden="true">·</span>
                   <span className="font-semibold text-amber-800">
@@ -1091,10 +1285,40 @@ export default function App() {
                   <span className="font-semibold text-emerald-800">
                     <span className="font-mono-tabular">{sessionMetrics.goodCount}</span> Good
                   </span>
+                  {sessionMetrics.chaserCount > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-fuchsia-800">
+                        <span className="font-mono-tabular">{sessionMetrics.chaserCount}</span> Chaser
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {sessionMetrics.verifyingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleStopVerification}
+                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-muted)] transition-colors whitespace-nowrap"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    Stop
+                  </button>
+                )}
+                {!sessionMetrics.isScanning &&
+                  sessionMetrics.verifyingCount === 0 &&
+                  sessionMetrics.unpricedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleVerifyUnpricedPins}
+                      className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 text-xs font-semibold text-white hover:bg-blue-800 transition-colors whitespace-nowrap"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Verify {sessionMetrics.unpricedCount} Unpriced
+                    </button>
+                  )}
                 {activePhotoObj?.triageStatus === 'error' && (
                   <button
                     type="button"
@@ -1152,8 +1376,8 @@ export default function App() {
               </div>
             </div>
 
-            <div className="grid gap-6 lg:grid-cols-[1.75fr_1fr] lg:items-start">
-              <div className="flex flex-col gap-4">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)] lg:items-start">
+              <div className="flex min-w-0 flex-col gap-4">
                 <ZoomablePinCanvas
                   photos={session.photos}
                   activePhotoId={activePhotoId}
@@ -1177,56 +1401,90 @@ export default function App() {
                   {sessionMetrics.topFinds.length === 0 ? (
                     <p className="mt-2.5 text-xs text-[var(--muted-foreground)]">
                       {sessionMetrics.isScanning || sessionMetrics.verifyingCount > 0
-                        ? 'Scanning board and checking live sold prices...'
-                        : `No pins met your $${settings.goodMinUsd}+ threshold yet. Tap any pin marker on the photo to inspect or run a live Re-Query.`}
+                        ? `Scanning board and checking eBay sold sales (last ${settings.ebayLookbackDays}d)...`
+                        : `No $${settings.goodMinUsd}+ finds or chasers detected yet. Tap any pin marker on the photo to inspect or run a live Re-Query.`}
                     </p>
                   ) : (
                     <div className="mt-3 flex gap-2.5 overflow-x-auto pb-1">
                       {sessionMetrics.topFinds.map((pin) => {
                         const tier = computePinTier(pin, settings);
-                        const val = pin.valuation!;
+                        const chaserStatus = getPinChaserStatus(pin);
+                        const val = pin.valuation;
                         const isSelected = pin.pinId === selectedPinId;
+                        const title = val?.pinTitle || pin.visualLabel;
+                        const subtitle =
+                          val?.seriesOrEdition || pin.identitySlots.seriesOrMaker;
                         return (
                           <button
                             key={pin.pinId}
                             type="button"
                             onClick={() => handleFocusPinFromList(pin)}
-                            className={`flex min-w-[200px] max-w-[240px] shrink-0 items-center gap-3 rounded-xl border p-2.5 text-left transition-colors ${
+                            className={`flex min-w-[205px] max-w-[245px] shrink-0 items-center gap-3 rounded-xl border p-2.5 text-left transition-colors ${
                               isSelected
                                 ? 'border-[var(--primary)] bg-blue-50/70'
-                                : 'border-[var(--border)] bg-[var(--background)] hover:bg-[var(--surface-muted)]'
+                                : chaserStatus === 'super_chaser'
+                                  ? 'border-fuchsia-300 bg-fuchsia-50/40 hover:bg-fuchsia-50'
+                                  : chaserStatus === 'chaser'
+                                    ? 'border-violet-300 bg-violet-50/40 hover:bg-violet-50'
+                                    : 'border-[var(--border)] bg-[var(--background)] hover:bg-[var(--surface-muted)]'
                             }`}
                           >
                             {pin.cropDataUrl && (
                               <img
                                 src={pin.cropDataUrl}
-                                alt={val.pinTitle}
+                                alt={title}
                                 referrerPolicy="no-referrer"
                                 className="h-12 w-12 shrink-0 rounded-lg bg-[#14161B] object-contain"
                               />
                             )}
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
-                                {tier === 'grail' ? (
+                                {chaserStatus !== 'none' ? (
+                                  <Sparkles
+                                    className={`h-3.5 w-3.5 shrink-0 ${
+                                      chaserStatus === 'super_chaser'
+                                        ? 'text-fuchsia-600'
+                                        : 'text-violet-600'
+                                    }`}
+                                  />
+                                ) : tier === 'grail' ? (
                                   <Crown className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                                 ) : (
                                   <Star className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                                 )}
                                 <span className="font-mono-tabular text-sm font-bold text-[var(--foreground)]">
-                                  ${Math.round(val.estimatedMedianUsd)}
+                                  {val
+                                    ? `$${Math.round(val.estimatedMedianUsd)}${val.confidence === 'low' ? '?' : ''}`
+                                    : 'Pricing...'}
                                 </span>
-                                {val.isStaleOver30Days && (
+                                {val?.confidence === 'low' && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                    Verify
+                                  </span>
+                                )}
+                                {chaserStatus !== 'none' && (
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-tight ${
+                                      chaserStatus === 'super_chaser'
+                                        ? 'bg-fuchsia-100 text-fuchsia-800'
+                                        : 'bg-violet-100 text-violet-800'
+                                    }`}
+                                  >
+                                    {chaserStatus === 'super_chaser' ? 'Super Chaser' : 'Chaser'}
+                                  </span>
+                                )}
+                                {val?.isStaleOver30Days && (
                                   <Clock className="h-3 w-3 shrink-0 text-orange-600" />
                                 )}
-                                {val.scrapperRisk !== 'low' && (
+                                {val && val.scrapperRisk !== 'low' && (
                                   <AlertTriangle className="h-3 w-3 shrink-0 text-rose-600" />
                                 )}
                               </div>
                               <p className="mt-0.5 truncate text-xs font-semibold text-[var(--foreground)]">
-                                {val.pinTitle}
+                                {title}
                               </p>
                               <p className="truncate text-[11px] text-[var(--muted-foreground)]">
-                                {val.seriesOrEdition}
+                                {subtitle}
                               </p>
                             </div>
                           </button>
