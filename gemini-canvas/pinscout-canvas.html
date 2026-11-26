@@ -148,7 +148,7 @@
 /* Gemini Canvas 1P runtime proxy pattern: leave empty inside gemini.google.com Canvas */
 const apiKey = "";
 
-const BUNDLE_VERSION = "pinscout-canvas-1.2.0";
+const BUNDLE_VERSION = "pinscout-canvas-1.2.1";
 const SETTINGS_KEY = "pinscout_canvas_settings_v1";
 const HISTORY_KEY = "pinscout_canvas_history_v1";
 const CACHE_KEY = "pinscout_canvas_price_cache_v1";
@@ -440,33 +440,51 @@ function invalidateCache(key) {
 function esc(s) { return String(s??"").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch])); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
+let stickyCanvasModel = null;
+const CANVAS_MODELS = [
+  { model: "gemini-2.5-flash", supportsThinkingLevel: false },
+  { model: "gemini-2.5-flash-preview-09-2025", supportsThinkingLevel: false },
+  { model: "gemini-3.1-flash-lite", supportsThinkingLevel: false },
+  { model: "gemini-2.5-flash-lite", supportsThinkingLevel: false },
+  { model: "gemini-4-hydrogen", supportsThinkingLevel: true }
+];
+
 async function callGemini(bodyBuilder, opName = "generate") {
   const traceId = `tr-${++traceSeq}`;
-  const attempts = [
-    { model: "gemini-4-hydrogen", fallback: false, wait: 0 },
-    { model: "gemini-4-hydrogen", fallback: false, wait: 750 + Math.random()*350 },
-    { model: "gemini-3.1-flash-lite", fallback: true, wait: 1000 + Math.random()*350 },
-    { model: "gemini-2.5-flash", fallback: true, wait: 500 + Math.random()*250 }
-  ];
-  let lastMsg = "Could not reach Gemini.", lastQuota = false;
-  const tried = new Set();
+  const ordered = stickyCanvasModel
+    ? [stickyCanvasModel, ...CANVAS_MODELS.filter(m => m.model !== stickyCanvasModel.model)]
+    : CANVAS_MODELS;
+
+  const attempts = [];
+  for (const m of ordered) {
+    attempts.push({ ...m, isRetry: false });
+    attempts.push({ ...m, isRetry: true });
+  }
+
+  let lastMsg = "Could not reach Gemini.", lastQuota = false, lastStatus = 0;
+  const skipModel = new Set();
+  const attemptedStatuses = {};
+
   for (let i = 0; i < attempts.length; i++) {
     const a = attempts[i];
-    if (lastQuota && tried.has(a.model)) continue;
-    if (a.wait) await sleep(a.wait);
-    tried.add(a.model);
-    const payload = bodyBuilder(a.fallback);
+    if (skipModel.has(a.model)) continue;
+    if (a.isRetry) await sleep(850 + Math.random() * 350);
+
+    const useFallback = !a.supportsThinkingLevel;
+    const payload = bodyBuilder(useFallback);
     const bodyStr = JSON.stringify(payload);
     const parts = payload?.contents?.[0]?.parts || [];
     const imgCount = parts.filter(p => p.inlineData).length;
-    const hasSearch = Array.isArray(payload?.tools) && payload.tools.some(t => t.googleSearch);
+    const hasSearch = Array.isArray(payload?.tools) && payload.tools.some(t => t.googleSearch || t.google_search);
     const hasSchema = Boolean(payload?.generationConfig?.responseSchema);
     const t0 = Date.now();
+
     logEvent("info", "gemini", "request_attempt", {
-      traceId, op: opName, attempt: i + 1, model: a.model, fallback: a.fallback,
-      hasSearch, hasSchema, imgCount, payloadBytes: bodyStr.length
+      traceId, op: opName, attempt: i + 1, model: a.model, isRetry: a.isRetry,
+      useFallback, hasSearch, hasSchema, imgCount, payloadBytes: bodyStr.length
     });
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${a.model}:generateContent${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ""}`;
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${a.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -477,6 +495,10 @@ async function callGemini(bodyBuilder, opName = "generate") {
       if (res.ok) {
         const json = await res.json();
         const cand = json?.candidates?.[0];
+        if (!stickyCanvasModel || stickyCanvasModel.model !== a.model) {
+          stickyCanvasModel = { model: a.model, supportsThinkingLevel: a.supportsThinkingLevel };
+          logEvent("info", "gemini", "model_locked", { model: a.model, op: opName });
+        }
         logEvent("info", "gemini", "response_ok", {
           traceId, op: opName, model: a.model, status: res.status, ms,
           finishReason: cand?.finishReason || null,
@@ -487,39 +509,62 @@ async function callGemini(bodyBuilder, opName = "generate") {
         });
         return json;
       }
+
       const rawErrText = await res.text().catch(() => "");
       let errJson = {};
       try { errJson = JSON.parse(rawErrText); } catch {}
       const code = res.status;
-      lastQuota = code === 429;
+      lastStatus = code;
+      attemptedStatuses[a.model] = code;
+      if (code === 429) lastQuota = true;
+
       logEvent("warn", "gemini", "response_http_error", {
         traceId, op: opName, attempt: i + 1, model: a.model, status: code, ms,
         errCode: errJson?.error?.code, errStatus: errJson?.error?.status,
         errMsg: errJson?.error?.message || rawErrText.slice(0, 320)
       });
-      if (code === 400 || code === 404 || code === 429 || code === 503 || code >= 500) {
+
+      // Immediately move to next model on 400/403/404 (no wasted retry on same model)
+      if (code === 400 || code === 401 || code === 403 || code === 404) {
+        skipModel.add(a.model);
+        if (stickyCanvasModel?.model === a.model) stickyCanvasModel = null;
+        lastMsg = errJson?.error?.message || `Model ${a.model} unavailable (${code}).`;
+        continue;
+      }
+
+      // Transient 429/503/5xx: allow one retry then move on
+      if (code === 429 || code === 503 || code >= 500) {
+        if (code === 429 && /exceeded your current quota|plan and billing/i.test(rawErrText)) {
+          skipModel.add(a.model);
+        }
         lastMsg = code === 429
           ? "Rate or quota limit reached briefly. Wait a few seconds and tap Retry."
           : "Gemini is experiencing a temporary traffic spike. Tap Retry Scan to try again.";
         continue;
       }
-      const err = new Error(errJson?.error?.message || `Gemini request failed (${code})`);
-      err.isQuota = lastQuota;
-      throw err;
+
+      skipModel.add(a.model);
+      lastMsg = errJson?.error?.message || `Gemini request failed (${code})`;
     } catch (e) {
-      if (e.isQuota !== undefined) throw e;
       const ms = Date.now() - t0;
       logEvent("error", "gemini", "request_network_error", {
         traceId, op: opName, attempt: i + 1, model: a.model, ms,
         name: e?.name, msg: e?.message || String(e)
       });
-      if (i === attempts.length - 1) {
-        const out = new Error(lastMsg || e.message); out.isQuota = lastQuota; throw out;
-      }
+      lastMsg = e?.message || "Network error contacting Gemini.";
     }
   }
-  logEvent("error", "gemini", "request_exhausted", { traceId, op: opName, lastQuota, lastMsg });
-  const out = new Error(lastMsg); out.isQuota = lastQuota; throw out;
+
+  logEvent("error", "gemini", "request_exhausted", { traceId, op: opName, lastStatus, lastQuota, attemptedStatuses, lastMsg });
+  const out = new Error(
+    lastStatus === 403
+      ? `${lastMsg} (If opened in an in-app WebView, try opening your Canvas link directly in Chrome or Safari.)`
+      : lastMsg
+  );
+  out.isQuota = lastQuota;
+  out.status = lastStatus;
+  out.canFallbackWithoutSearch = lastQuota || lastStatus === 400 || lastStatus === 403;
+  throw out;
 }
 
 function extractText(data) { return data?.candidates?.[0]?.content?.parts?.map(p => p.text||"").join("") || ""; }
@@ -716,8 +761,8 @@ async function verifyCropLive(cropBase64, hintText, isDeep) {
       generationConfig: fallback ? {} : { thinkingConfig: { thinkingLevel: isDeep ? "MEDIUM" : "LOW" } }
     }), `${op}_search`);
   } catch (e) {
-    if (!e.isQuota) throw e;
-    logEvent("warn", "stage2", "search_quota_fallback_vision", { op });
+    if (!e.canFallbackWithoutSearch) throw e;
+    logEvent("warn", "stage2", "search_unavailable_fallback_vision", { op, status: e.status, isQuota: e.isQuota });
     mode = "vision_estimate";
     data = await callGemini((fallback) => ({
       contents: [{ parts: [{ inlineData: { mimeType: "image/jpeg", data: cropBase64 } }, { text: makePrompt(false) }] }],
@@ -754,8 +799,8 @@ async function verifyBatchLive(items) {
       generationConfig: fallback ? {} : { thinkingConfig: { thinkingLevel: "LOW" } }
     }), "stage2_batch_search");
   } catch (e) {
-    if (!e.isQuota) throw e;
-    logEvent("warn", "stage2", "batch_search_quota_fallback_vision", { count: items.length });
+    if (!e.canFallbackWithoutSearch) throw e;
+    logEvent("warn", "stage2", "batch_search_unavailable_fallback_vision", { count: items.length, status: e.status, isQuota: e.isQuota });
     mode = "vision_estimate";
     data = await callGemini((fallback) => ({
       contents: [{ parts: makeParts(false) }],

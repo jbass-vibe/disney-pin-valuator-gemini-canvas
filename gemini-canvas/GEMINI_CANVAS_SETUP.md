@@ -24,9 +24,9 @@ When launching or updating this app inside **Gemini Canvas**:
    - Keep `const apiKey = "";` untouched so Canvas's host proxy handles authentication automatically.
 
 2. **Model & Resilience Chain (Pre-Configured)**:
-   - The app automatically attempts `gemini-4-hydrogen` first (`thinkingLevel: "LOW"` for Stage 1 triage / Stage 2 comps, `"MEDIUM"` for manual Deep Re-Query).
-   - If the Gemini Canvas proxy returns `400`, `404`, `429`, or `503`, `callGemini()` automatically retries with jittered backoff and fails over cleanly to `gemini-3.1-flash-lite` and then `gemini-2.5-flash` (omitting `thinkingLevel` on fallback models).
-   - **Do NOT** alter `tools: [{ googleSearch: {} }]` on `verifyCropLive()`, as live eBay/collector comp grounding depends on Google Search grounding.
+   - Always keep `?key=${encodeURIComponent(apiKey)}` on the `generateContent` URL (even when `apiKey = ""`), as Gemini Canvas's `scf.usercontent.goog` proxy matches that query parameter to inject first-party session auth.
+   - `callGemini()` probes Canvas-allowlisted models in order (`gemini-2.5-flash` → `gemini-2.5-flash-preview-09-2025` → `gemini-3.1-flash-lite` → `gemini-2.5-flash-lite` → `gemini-4-hydrogen`), immediately failing over with zero delay on `400`/`403`/`404` and locking onto the first working model for the rest of the session.
+   - **Do NOT** alter `tools: [{ googleSearch: {} }]` on Stage 2 / Re-Query calls (if Canvas returns `400`/`403`/`429` on Search grounding, the app automatically falls back to Gemini Vision Appraisal).
 
 3. **Keep Anti-Overfitting Cache Isolation Intact**:
    - Stage 1 (`runTriage`) MUST remain 100% cache-blind (never inject `localStorage` cache keys or prior prices into the Stage 1 prompt).
